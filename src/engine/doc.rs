@@ -56,7 +56,7 @@ impl PdfDoc {
         match self.doc.outlines() {
             Ok(outlines) => {
                 let mut next_id = 1u32;
-                crate::engine::toc::from_mupdf_outline(&outlines, &mut next_id)
+                crate::engine::toc::from_mupdf_outline(&outlines, &mut next_id, self.page_count())
             }
             Err(e) => {
                 log::warn!("failed to read outline: {e}");

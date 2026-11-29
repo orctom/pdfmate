@@ -393,7 +393,7 @@ impl eframe::App for PdfMateApp {
 
         if let AppState::Ready(view) = &mut self.state {
             if view.toc_visible {
-                let active_id = crate::ui::toc::active_toc_id(&view.toc, view.current_page);
+                let active_id = crate::ui::toc::active_toc_id(&view.toc, view.current_page, view.page_count);
                 egui::SidePanel::left("toc_panel")
                     .resizable(true)
                     .default_width(260.0)
@@ -406,8 +406,9 @@ impl eframe::App for PdfMateApp {
                         } else {
                             egui::ScrollArea::vertical().show(ui, |ui| {
                                 let toc = view.toc.clone();
+                                let page_count = view.page_count;
                                 for node in &toc {
-                                    render_toc_node(ui, node, &mut view.toc_expanded, active_id, &mut view.scroll_to_page);
+                                    render_toc_node(ui, node, &mut view.toc_expanded, active_id, &mut view.scroll_to_page, page_count);
                                 }
                             });
                         }
@@ -449,10 +450,12 @@ fn render_toc_node(
     expanded: &mut HashSet<u32>,
     active_id: Option<u32>,
     scroll_to_page: &mut Option<usize>,
+    page_count: usize,
 ) {
     let is_active = active_id == Some(node.id);
     let has_children = !node.children.is_empty();
     let is_expanded = expanded.contains(&node.id);
+    let jumpable_page = node.page_index.filter(|p| *p < page_count);
 
     ui.horizontal(|ui| {
         if has_children {
@@ -474,13 +477,13 @@ fn render_toc_node(
             egui::RichText::new(&node.title)
         };
 
-        let response = if node.page_index.is_some() {
+        let response = if jumpable_page.is_some() {
             ui.selectable_label(is_active, label)
         } else {
             ui.add_enabled(false, egui::SelectableLabel::new(is_active, label))
         };
         if response.clicked() {
-            if let Some(page) = node.page_index {
+            if let Some(page) = jumpable_page {
                 *scroll_to_page = Some(page);
             }
         }
@@ -489,7 +492,7 @@ fn render_toc_node(
     if has_children && expanded.contains(&node.id) {
         ui.indent(("toc-children", node.id), |ui| {
             for child in &node.children {
-                render_toc_node(ui, child, expanded, active_id, scroll_to_page);
+                render_toc_node(ui, child, expanded, active_id, scroll_to_page, page_count);
             }
         });
     }

@@ -14,10 +14,10 @@ pub fn flatten_jumpable(nodes: &[TocNode]) -> Vec<(u32, usize)> {
     out
 }
 
-pub fn active_toc_id(nodes: &[TocNode], current_page: usize) -> Option<u32> {
+pub fn active_toc_id(nodes: &[TocNode], current_page: usize, page_count: usize) -> Option<u32> {
     let mut active = None;
     for (id, page) in flatten_jumpable(nodes) {
-        if page <= current_page {
+        if page < page_count && page <= current_page {
             active = Some(id);
         }
     }
@@ -76,9 +76,9 @@ mod tests {
     #[test]
     fn active_toc_id_selects_nearest_preceding_jumpable_item() {
         let nodes = sample();
-        assert_eq!(active_toc_id(&nodes, 0), Some(1));
-        assert_eq!(active_toc_id(&nodes, 3), Some(2));
-        assert_eq!(active_toc_id(&nodes, 99), Some(3));
+        assert_eq!(active_toc_id(&nodes, 0, 100), Some(1));
+        assert_eq!(active_toc_id(&nodes, 3, 100), Some(2));
+        assert_eq!(active_toc_id(&nodes, 99, 100), Some(3));
     }
 
     #[test]
@@ -89,7 +89,7 @@ mod tests {
             page_index: None,
             children: vec![],
         }];
-        assert_eq!(active_toc_id(&nodes, 0), None);
+        assert_eq!(active_toc_id(&nodes, 0, 10), None);
     }
 
     #[test]
@@ -105,7 +105,13 @@ mod tests {
             TocNode { id: 1, title: "NoPage".into(), page_index: None, children: vec![] },
             TocNode { id: 2, title: "Page2".into(), page_index: Some(2), children: vec![] },
         ];
-        assert_eq!(active_toc_id(&nodes, 1), None);
-        assert_eq!(active_toc_id(&nodes, 2), Some(2));
+        assert_eq!(active_toc_id(&nodes, 1, 10), None);
+        assert_eq!(active_toc_id(&nodes, 2, 10), Some(2));
+    }
+
+    #[test]
+    fn active_toc_id_ignores_out_of_range_page_index() {
+        let nodes = vec![TocNode { id: 1, title: "Bad".into(), page_index: Some(99), children: vec![] }];
+        assert_eq!(active_toc_id(&nodes, 99, 3), None);
     }
 }

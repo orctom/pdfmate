@@ -6,7 +6,11 @@ pub struct TocNode {
     pub children: Vec<TocNode>,
 }
 
-pub fn from_mupdf_outline(nodes: &[mupdf::Outline], next_id: &mut u32) -> Vec<TocNode> {
+pub fn from_mupdf_outline(
+    nodes: &[mupdf::Outline],
+    next_id: &mut u32,
+    page_count: usize,
+) -> Vec<TocNode> {
     nodes
         .iter()
         .map(|n| {
@@ -17,8 +21,16 @@ pub fn from_mupdf_outline(nodes: &[mupdf::Outline], next_id: &mut u32) -> Vec<To
             } else {
                 n.title.clone()
             };
-            let page_index = n.page.map(|p| p as usize);
-            let children = from_mupdf_outline(&n.down, next_id);
+            let page_index = n.page.and_then(|p| {
+                let idx = p as usize;
+                if idx < page_count {
+                    Some(idx)
+                } else {
+                    log::warn!("outline page index {idx} out of range (page_count {page_count})");
+                    None
+                }
+            });
+            let children = from_mupdf_outline(&n.down, next_id, page_count);
             TocNode {
                 id,
                 title,
@@ -47,5 +59,20 @@ mod tests {
             }],
         };
         assert_eq!(node.children.len(), 1);
+    }
+
+    #[test]
+    fn from_mupdf_outline_clamps_out_of_range_pages() {
+        let outlines = vec![mupdf::Outline {
+            title: "Bad".to_string(),
+            uri: None,
+            page: Some(99),
+            down: vec![],
+            x: 0.0,
+            y: 0.0,
+        }];
+        let mut next_id = 1;
+        let nodes = from_mupdf_outline(&outlines, &mut next_id, 3);
+        assert_eq!(nodes[0].page_index, None);
     }
 }
