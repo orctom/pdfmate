@@ -62,26 +62,26 @@ fn handle_command(
                 Ok(opened) => {
                     let page_count = opened.page_count();
                     let mut page_sizes_pt = Vec::with_capacity(page_count);
-                    let mut ok = true;
+                    let mut failed_pages = Vec::new();
+                    let mut fallback_size = (595.0_f32, 842.0_f32);
                     for i in 0..page_count {
                         match opened.page_size_pt(i) {
-                            Ok(size) => page_sizes_pt.push(size),
-                            Err(e) => {
-                                let _ = event_tx.send(WorkerEvent::Fatal(format!(
-                                    "failed to read page size {i}: {e}"
-                                )));
-                                ok = false;
-                                break;
+                            Ok(size) => {
+                                fallback_size = size;
+                                page_sizes_pt.push(size);
+                            }
+                            Err(_) => {
+                                failed_pages.push(i);
+                                page_sizes_pt.push(fallback_size);
                             }
                         }
                     }
-                    if ok {
-                        *doc = Some(opened);
-                        let _ = event_tx.send(WorkerEvent::Opened {
-                            page_count,
-                            page_sizes_pt,
-                        });
-                    }
+                    *doc = Some(opened);
+                    let _ = event_tx.send(WorkerEvent::Opened {
+                        page_count,
+                        page_sizes_pt,
+                        failed_pages,
+                    });
                 }
                 Err(e) => {
                     let _ = event_tx.send(WorkerEvent::Fatal(e.to_string()));

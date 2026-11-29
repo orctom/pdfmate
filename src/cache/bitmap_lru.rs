@@ -88,6 +88,14 @@ where
         self.map.contains_key(key)
     }
 
+    pub fn peek(&self, key: &K) -> Option<&V> {
+        self.map.get(key).map(|e| &e.value)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.map.iter().map(|(k, e)| (k, &e.value))
+    }
+
     pub fn len_bytes(&self) -> usize {
         self.total_bytes
     }

@@ -24,6 +24,7 @@ pub enum WorkerEvent {
     Opened {
         page_count: usize,
         page_sizes_pt: Vec<(f32, f32)>,
+        failed_pages: Vec<usize>,
     },
     PageReady {
         page: RenderedPage,

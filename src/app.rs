@@ -115,6 +115,7 @@ impl PdfMateApp {
                                 WorkerEvent::Opened {
                                     page_count,
                                     page_sizes_pt,
+                                    failed_pages,
                                 } => {
                                     if page_count == 0 || page_sizes_pt.is_empty() {
                                         local_state = Some(AppState::Error {
@@ -126,7 +127,7 @@ impl PdfMateApp {
                                         page_sizes_pt.iter().map(|(_, h)| *h).collect();
                                     let tops = page_y_offsets(&page_heights_pt, PAGE_GAP_PT);
                                     let total_h = total_height(&page_heights_pt, PAGE_GAP_PT);
-                                    let view = DocView {
+                                    let mut view = DocView {
                                         path: path.clone(),
                                         page_count,
                                         page_sizes_pt,
@@ -142,6 +143,12 @@ impl PdfMateApp {
                                         worker: worker_opt.take().expect("worker present"),
                                         current_page: 0,
                                     };
+                                    for page_index in failed_pages {
+                                        view.failed.insert(RenderKey {
+                                            page_index,
+                                            scale_bucket: view.render_zoom_bucket,
+                                        });
+                                    }
                                     local_state = Some(AppState::Ready(Box::new(view)));
                                     ctx.request_repaint();
                                     break;
@@ -285,25 +292,35 @@ impl eframe::App for PdfMateApp {
         let mut zoom_in = false;
         let mut zoom_out = false;
         let mut fit_width = false;
+        let mut retry_failed = false;
         let mut zoom = 1.0;
         let mut page_info = None;
+        let mut has_failed = false;
 
         if let AppState::Ready(view) = &self.state {
             zoom = view.zoom;
             page_info = Some((view.current_page + 1, view.page_count));
+            has_failed = !view.failed.is_empty();
         }
 
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
-            let action = show_toolbar(ui, page_info, zoom);
+            let action = show_toolbar(ui, page_info, zoom, has_failed);
             open_clicked = action.open;
             zoom_in = action.zoom_in;
             zoom_out = action.zoom_out;
             fit_width = action.fit_width;
+            retry_failed = action.retry_failed;
         });
 
         if open_clicked {
             if let Some(path) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_file() {
                 self.open_pdf(path);
+            }
+        }
+
+        if retry_failed {
+            if let AppState::Ready(view) = &mut self.state {
+                view.failed.clear();
             }
         }
 
@@ -469,27 +486,39 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                 let page_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
 
                 let mut drew = false;
-                if let Some(cached) = view.cache.get_mut(&key) {
-                    if cached.texture.is_none() {
-                        let image = ColorImage::from_rgba_unmultiplied(
-                            [cached.width as usize, cached.height as usize],
-                            &cached.rgba,
-                        );
-                        let tex = ui.ctx().load_texture(
-                            format!("page-{}-{}", key.page_index, key.scale_bucket),
-                            image,
-                            TextureOptions::LINEAR,
-                        );
-                        cached.texture = Some(tex);
-                    }
-                    if let Some(tex) = &cached.texture {
-                        ui.painter().image(
-                            tex.id(),
-                            page_rect,
-                            Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
-                        drew = true;
+                let draw_key = if view.cache.contains(&key) {
+                    Some(key)
+                } else {
+                    view.cache
+                        .iter()
+                        .filter(|(k, _)| k.page_index == page_index)
+                        .min_by_key(|(k, _)| (k.scale_bucket as i32 - target_bucket as i32).abs())
+                        .map(|(k, _)| *k)
+                };
+
+                if let Some(k) = draw_key {
+                    if let Some(cached) = view.cache.get_mut(&k) {
+                        if cached.texture.is_none() {
+                            let image = ColorImage::from_rgba_unmultiplied(
+                                [cached.width as usize, cached.height as usize],
+                                &cached.rgba,
+                            );
+                            let tex = ui.ctx().load_texture(
+                                format!("page-{}-{}", k.page_index, k.scale_bucket),
+                                image,
+                                TextureOptions::LINEAR,
+                            );
+                            cached.texture = Some(tex);
+                        }
+                        if let Some(tex) = &cached.texture {
+                            ui.painter().image(
+                                tex.id(),
+                                page_rect,
+                                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                            drew = true;
+                        }
                     }
                 }
 
