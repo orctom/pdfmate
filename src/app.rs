@@ -252,6 +252,14 @@ fn selected_text_for_view(view: &DocView) -> Option<String> {
     }
 }
 
+fn print_status_message(result: Result<(), crate::print::PrintError>) -> Option<String> {
+    match result {
+        Ok(()) => Some("Print dialog opened".to_string()),
+        Err(crate::print::PrintError::Cancelled) => None,
+        Err(e) => Some(e.user_message()),
+    }
+}
+
 fn merge_selection_rects(mut rects: Vec<egui::Rect>) -> Vec<egui::Rect> {
     if rects.is_empty() {
         return rects;
@@ -1024,6 +1032,18 @@ mod tests {
         let merged = merge_selection_rects(rects);
         assert_eq!(merged.len(), 2);
     }
+
+    #[test]
+    fn print_error_cancelled_is_silent() {
+        let msg = print_status_message(Err(crate::print::PrintError::Cancelled));
+        assert_eq!(msg, None);
+    }
+
+    #[test]
+    fn print_error_failure_is_reported() {
+        let msg = print_status_message(Err(crate::print::PrintError::DialogFailed("boom".into())));
+        assert!(msg.unwrap().contains("boom"));
+    }
 }
 
 impl eframe::App for PdfMateApp {
@@ -1054,6 +1074,7 @@ impl eframe::App for PdfMateApp {
         let mut search_submit = false;
         let mut search_prev = false;
         let mut search_next = false;
+        let mut print_clicked = false;
 
         let recent_files: Vec<String> = self
             .app_state
@@ -1100,6 +1121,7 @@ impl eframe::App for PdfMateApp {
             search_submit = action.search_submit;
             search_prev = action.search_prev;
             search_next = action.search_next;
+            print_clicked = action.print;
             if let Some(msg) = &self.status_message {
                 ui.colored_label(Color32::YELLOW, msg);
             }
@@ -1160,6 +1182,17 @@ impl eframe::App for PdfMateApp {
         if toggle_toc {
             if let AppState::Ready(view) = &mut self.state {
                 view.toc_visible = !view.toc_visible;
+            }
+        }
+
+        if print_clicked {
+            if let AppState::Ready(view) = &self.state {
+                let req = crate::print::PrintRequest {
+                    path: view.path.clone(),
+                    current_page: view.current_page,
+                    page_count: view.page_count,
+                };
+                self.status_message = print_status_message(crate::print::print_document(&req));
             }
         }
 

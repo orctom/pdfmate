@@ -13,6 +13,7 @@ pub struct ToolbarAction {
     pub search_submit: bool,
     pub search_prev: bool,
     pub search_next: bool,
+    pub print: bool,
 }
 
 pub fn show_toolbar(
@@ -37,6 +38,7 @@ pub fn show_toolbar(
         search_submit: false,
         search_prev: false,
         search_next: false,
+        print: false,
     };
 
     ui.horizontal(|ui| {
@@ -76,6 +78,12 @@ pub fn show_toolbar(
         });
         if ui.button("TOC").clicked() {
             action.toggle_toc = true;
+        }
+        if ui
+            .add_enabled(page_info.is_some(), egui::Button::new("Print"))
+            .clicked()
+        {
+            action.print = true;
         }
         ui.separator();
         if ui.button("-").clicked() {
