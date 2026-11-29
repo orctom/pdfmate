@@ -261,6 +261,7 @@ fn quad_to_search_rect(
     SearchRect { x0, y0, x1, y1 }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn normalize_quad(
     ulx: f32,
     uly: f32,

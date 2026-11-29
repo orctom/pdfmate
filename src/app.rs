@@ -64,7 +64,11 @@ struct SelectionState {
 }
 
 fn ordered_text_pos(a: TextPos, b: TextPos) -> (TextPos, TextPos) {
-    if a <= b { (a, b) } else { (b, a) }
+    if a <= b {
+        (a, b)
+    } else {
+        (b, a)
+    }
 }
 
 fn selection_text(
@@ -172,7 +176,10 @@ fn select_line_at(
 ) -> Option<(TextPos, TextPos)> {
     let line = page.blocks.get(pos.block)?.lines.get(pos.line)?;
     Some((
-        TextPos { char: 0, ..pos.clone() },
+        TextPos {
+            char: 0,
+            ..pos.clone()
+        },
         TextPos {
             char: line.chars.len(),
             ..pos
@@ -238,7 +245,11 @@ fn evict_text_cache(
 fn selected_text_for_view(view: &DocView) -> Option<String> {
     let sel = view.selection.as_ref()?;
     let text = selection_text(&view.text_cache, sel.anchor.clone(), sel.focus.clone());
-    if text.is_empty() { None } else { Some(text) }
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
 }
 
 fn merge_selection_rects(mut rects: Vec<egui::Rect>) -> Vec<egui::Rect> {
@@ -255,7 +266,8 @@ fn merge_selection_rects(mut rects: Vec<egui::Rect>) -> Vec<egui::Rect> {
     let mut out: Vec<egui::Rect> = Vec::new();
     for r in rects {
         if let Some(last) = out.last_mut() {
-            let same_line = (last.min.y - r.min.y).abs() < 0.5 && (last.max.y - r.max.y).abs() < 0.5;
+            let same_line =
+                (last.min.y - r.min.y).abs() < 0.5 && (last.max.y - r.max.y).abs() < 0.5;
             let touching = r.min.x <= last.max.x + 0.5;
             if same_line && touching {
                 *last = egui::Rect::from_min_max(
@@ -640,7 +652,10 @@ impl PdfMateApp {
                                     view.search_status = SearchStatus::Failed(message);
                                 }
                             }
-                            WorkerEvent::PageTextReady { request_id: _, text } => {
+                            WorkerEvent::PageTextReady {
+                                request_id: _,
+                                text,
+                            } => {
                                 if view.text_inflight.remove(&text.page_index) {
                                     view.text_cache.insert(text.page_index, text);
                                     let selected_pages = view
@@ -925,10 +940,22 @@ mod tests {
                 lines: vec![TextLine {
                     bbox: (0.0, 0.0, 200.0, 20.0),
                     chars: vec![
-                        TextChar { bbox: (0.0, 0.0, 10.0, 10.0), ch: "H".into() },
-                        TextChar { bbox: (10.0, 0.0, 20.0, 10.0), ch: "i".into() },
-                        TextChar { bbox: (20.0, 0.0, 30.0, 10.0), ch: " ".into() },
-                        TextChar { bbox: (30.0, 0.0, 40.0, 10.0), ch: "!".into() },
+                        TextChar {
+                            bbox: (0.0, 0.0, 10.0, 10.0),
+                            ch: "H".into(),
+                        },
+                        TextChar {
+                            bbox: (10.0, 0.0, 20.0, 10.0),
+                            ch: "i".into(),
+                        },
+                        TextChar {
+                            bbox: (20.0, 0.0, 30.0, 10.0),
+                            ch: " ".into(),
+                        },
+                        TextChar {
+                            bbox: (30.0, 0.0, 40.0, 10.0),
+                            ch: "!".into(),
+                        },
                     ],
                 }],
             }],
@@ -938,7 +965,16 @@ mod tests {
     #[test]
     fn double_click_selects_word() {
         let page = sample_page_text();
-        let (start, end) = select_word_at(&page, TextPos { page: 0, block: 0, line: 0, char: 1 }).unwrap();
+        let (start, end) = select_word_at(
+            &page,
+            TextPos {
+                page: 0,
+                block: 0,
+                line: 0,
+                char: 1,
+            },
+        )
+        .unwrap();
         assert_eq!(start.char, 0);
         assert_eq!(end.char, 2);
     }
@@ -946,7 +982,16 @@ mod tests {
     #[test]
     fn triple_click_selects_line() {
         let page = sample_page_text();
-        let (start, end) = select_line_at(&page, TextPos { page: 0, block: 0, line: 0, char: 3 }).unwrap();
+        let (start, end) = select_line_at(
+            &page,
+            TextPos {
+                page: 0,
+                block: 0,
+                line: 0,
+                char: 3,
+            },
+        )
+        .unwrap();
         assert_eq!(start.char, 0);
         assert_eq!(end.char, 4);
     }
@@ -1342,12 +1387,23 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
             );
 
             // Text selection interactions
-            let pointer_pos = response.interact_pointer_pos().or_else(|| ui.ctx().pointer_hover_pos());
+            let pointer_pos = response
+                .interact_pointer_pos()
+                .or_else(|| ui.ctx().pointer_hover_pos());
             let primary_down = ui.input(|i| i.pointer.primary_down());
             let primary_released = ui.input(|i| i.pointer.primary_released());
-            let click_count = if response.clicked() || response.double_clicked() || response.triple_clicked() {
-                if response.triple_clicked() { 3 } else if response.double_clicked() { 2 } else { 1 }
-            } else { 0 };
+            let click_count =
+                if response.clicked() || response.double_clicked() || response.triple_clicked() {
+                    if response.triple_clicked() {
+                        3
+                    } else if response.double_clicked() {
+                        2
+                    } else {
+                        1
+                    }
+                } else {
+                    0
+                };
 
             if let Some(pos) = pointer_pos {
                 // Find page under pointer
@@ -1365,11 +1421,12 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                 }
 
                 if let Some((page_index, page_rect)) = hit_page {
-                    let bounds = view
-                        .page_bounds_pt
-                        .get(page_index)
-                        .copied()
-                        .unwrap_or((0.0, 0.0, view.page_sizes_pt[page_index].0, view.page_sizes_pt[page_index].1));
+                    let bounds = view.page_bounds_pt.get(page_index).copied().unwrap_or((
+                        0.0,
+                        0.0,
+                        view.page_sizes_pt[page_index].0,
+                        view.page_sizes_pt[page_index].1,
+                    ));
                     let page_x = (pos.x - page_rect.left()) / zoom + bounds.0;
                     let page_y = (pos.y - page_rect.top()) / zoom + bounds.1;
 
@@ -1379,14 +1436,26 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                             if let Some(hit) = hit_test_page_text(&page_text, page_x, page_y) {
                                 if click_count >= 3 {
                                     if let Some((s, e)) = select_line_at(&page_text, hit) {
-                                        view.selection = Some(SelectionState { anchor: s, focus: e, selecting: false });
+                                        view.selection = Some(SelectionState {
+                                            anchor: s,
+                                            focus: e,
+                                            selecting: false,
+                                        });
                                     }
                                 } else if click_count == 2 {
                                     if let Some((s, e)) = select_word_at(&page_text, hit) {
-                                        view.selection = Some(SelectionState { anchor: s, focus: e, selecting: false });
+                                        view.selection = Some(SelectionState {
+                                            anchor: s,
+                                            focus: e,
+                                            selecting: false,
+                                        });
                                     }
                                 } else {
-                                    view.selection = Some(SelectionState { anchor: hit.clone(), focus: hit, selecting: true });
+                                    view.selection = Some(SelectionState {
+                                        anchor: hit.clone(),
+                                        focus: hit,
+                                        selecting: true,
+                                    });
                                 }
                             } else if click_count == 1 {
                                 view.selection = None;
@@ -1395,7 +1464,11 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                             view.selection = None;
                         }
                     } else if response.dragged() && primary_down {
-                        let selecting = view.selection.as_ref().map(|s| s.selecting).unwrap_or(false);
+                        let selecting = view
+                            .selection
+                            .as_ref()
+                            .map(|s| s.selecting)
+                            .unwrap_or(false);
                         if selecting {
                             request_page_text_if_needed(view, page_index);
                             if let Some(page_text) = view.text_cache.get(&page_index).cloned() {

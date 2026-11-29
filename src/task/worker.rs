@@ -503,12 +503,12 @@ mod tests {
             .unwrap();
         let mut got = None;
         for _ in 0..200 {
-            if let Ok(ev) = worker.event_rx.recv_timeout(Duration::from_millis(50)) {
-                if let WorkerEvent::PageTextReady { request_id, text } = ev {
-                    if request_id == 7 {
-                        got = Some(text);
-                        break;
-                    }
+            if let Ok(WorkerEvent::PageTextReady { request_id, text }) =
+                worker.event_rx.recv_timeout(Duration::from_millis(50))
+            {
+                if request_id == 7 {
+                    got = Some(text);
+                    break;
                 }
             }
         }
