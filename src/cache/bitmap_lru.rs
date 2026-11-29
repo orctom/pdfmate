@@ -5,20 +5,20 @@ use std::sync::{
     Arc,
 };
 
-struct Entry {
-    value: Vec<u8>,
+struct Entry<V> {
+    value: V,
     bytes: usize,
-    dropped: Arc<AtomicUsize>,
+    dropped: Option<Arc<AtomicUsize>>,
 }
 
-pub struct BitmapLruCache<K> {
+pub struct BitmapLruCache<K, V> {
     budget_bytes: usize,
     total_bytes: usize,
-    map: HashMap<K, Entry>,
+    map: HashMap<K, Entry<V>>,
     order: VecDeque<K>, // front = least recently used, back = most recently used
 }
 
-impl<K> BitmapLruCache<K>
+impl<K, V> BitmapLruCache<K, V>
 where
     K: Eq + Hash + Clone,
 {
@@ -31,13 +31,25 @@ where
         }
     }
 
-    pub fn put(&mut self, key: K, value: Vec<u8>, dropped: Arc<AtomicUsize>) {
-        let bytes = value.len();
+    pub fn put(&mut self, key: K, value: V, bytes: usize) -> Vec<(K, V)> {
+        self.put_with_drop(key, value, bytes, None)
+    }
+
+    pub fn put_with_drop(
+        &mut self,
+        key: K,
+        value: V,
+        bytes: usize,
+        dropped: Option<Arc<AtomicUsize>>,
+    ) -> Vec<(K, V)> {
+        let mut evicted = Vec::new();
         if let Some(old) = self.map.remove(&key) {
             self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
             self.remove_from_order(&key);
-            // old value replaced, count as dropped
-            old.dropped.fetch_add(1, Ordering::SeqCst);
+            if let Some(d) = &old.dropped {
+                d.fetch_add(1, Ordering::SeqCst);
+            }
+            evicted.push((key.clone(), old.value));
         }
 
         self.map.insert(
@@ -50,16 +62,30 @@ where
         );
         self.total_bytes += bytes;
         self.order.push_back(key);
-        self.evict_if_needed();
+        evicted.extend(self.evict_if_needed());
+        evicted
     }
 
-    pub fn get(&mut self, key: &K) -> Option<&Vec<u8>> {
+    pub fn get(&mut self, key: &K) -> Option<&V> {
         if self.map.contains_key(key) {
             self.touch(key);
             self.map.get(key).map(|e| &e.value)
         } else {
             None
         }
+    }
+
+    pub fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        if self.map.contains_key(key) {
+            self.touch(key);
+            self.map.get_mut(key).map(|e| &mut e.value)
+        } else {
+            None
+        }
+    }
+
+    pub fn contains(&self, key: &K) -> bool {
+        self.map.contains_key(key)
     }
 
     pub fn len_bytes(&self) -> usize {
@@ -85,16 +111,21 @@ where
         }
     }
 
-    fn evict_if_needed(&mut self) {
+    fn evict_if_needed(&mut self) -> Vec<(K, V)> {
+        let mut evicted = Vec::new();
         while self.total_bytes > self.budget_bytes {
             let Some(key) = self.order.pop_front() else {
                 break;
             };
             if let Some(entry) = self.map.remove(&key) {
                 self.total_bytes = self.total_bytes.saturating_sub(entry.bytes);
-                entry.dropped.fetch_add(1, Ordering::SeqCst);
+                if let Some(d) = &entry.dropped {
+                    d.fetch_add(1, Ordering::SeqCst);
+                }
+                evicted.push((key, entry.value));
             }
         }
+        evicted
     }
 }
 
@@ -109,10 +140,10 @@ mod tests {
     #[test]
     fn evicts_least_recently_used_until_under_budget() {
         let dropped = Arc::new(AtomicUsize::new(0));
-        let mut cache = BitmapLruCache::new(10);
-        cache.put("a", vec![0u8; 4], dropped.clone());
-        cache.put("b", vec![0u8; 4], dropped.clone());
-        cache.put("c", vec![0u8; 4], dropped.clone()); // should evict "a"
+        let mut cache: BitmapLruCache<&str, Vec<u8>> = BitmapLruCache::new(10);
+        cache.put_with_drop("a", vec![0u8; 4], 4, Some(dropped.clone()));
+        cache.put_with_drop("b", vec![0u8; 4], 4, Some(dropped.clone()));
+        cache.put_with_drop("c", vec![0u8; 4], 4, Some(dropped.clone())); // should evict "a"
         assert!(cache.get(&"a").is_none());
         assert!(cache.get(&"b").is_some());
         assert!(cache.get(&"c").is_some());

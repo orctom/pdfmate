@@ -1,21 +1,485 @@
-use eframe::egui;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-#[derive(Default)]
-pub struct PdfMateApp;
+use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
+
+use crate::cache::bitmap_lru::BitmapLruCache;
+use crate::task::protocol::{Command, RenderKey, WorkerEvent};
+use crate::task::worker::{spawn_worker, WorkerHandle};
+use crate::ui::scroll::{page_y_offsets, total_height};
+use crate::ui::toolbar::show_toolbar;
+use crate::ui::viewport::visible_page_range;
+
+const PAGE_GAP_PT: f32 = 12.0;
+const PREFETCH_PAGES: usize = 2;
+const DEFAULT_CACHE_BYTES: usize = 256 * 1024 * 1024;
+const MIN_ZOOM: f32 = 0.25;
+const MAX_ZOOM: f32 = 5.0;
+const ZOOM_STEP: f32 = 0.1;
+const ZOOM_DEBOUNCE_MS: u64 = 120;
+
+enum AppState {
+    Empty,
+    Opening {
+        path: PathBuf,
+        worker: WorkerHandle,
+    },
+    Ready(Box<DocView>),
+    Error {
+        message: String,
+    },
+}
+
+struct CachedBitmap {
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    texture: Option<TextureHandle>,
+}
+
+struct DocView {
+    path: PathBuf,
+    page_count: usize,
+    page_sizes_pt: Vec<(f32, f32)>,
+    page_tops_pt: Vec<f32>,
+    total_height_pt: f32,
+    zoom: f32,
+    pending_zoom: Option<(f32, Instant)>,
+    render_zoom_bucket: u32,
+    request_id: u64,
+    inflight: HashSet<RenderKey>,
+    failed: HashSet<RenderKey>,
+    cache: BitmapLruCache<RenderKey, CachedBitmap>,
+    worker: WorkerHandle,
+    current_page: usize,
+}
+
+pub struct PdfMateApp {
+    state: AppState,
+}
+
+impl Default for PdfMateApp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl PdfMateApp {
     pub fn new() -> Self {
-        Self
+        Self {
+            state: AppState::Empty,
+        }
+    }
+
+    fn open_pdf(&mut self, path: PathBuf) {
+        self.close_current_doc();
+        let worker = spawn_worker();
+        if let Err(e) = worker.cmd_tx.send(Command::Open(path.clone())) {
+            self.state = AppState::Error {
+                message: format!("failed to send open command: {e}"),
+            };
+            return;
+        }
+        self.state = AppState::Opening { path, worker };
+    }
+
+    fn close_current_doc(&mut self) {
+        match std::mem::replace(&mut self.state, AppState::Empty) {
+            AppState::Ready(mut view) => {
+                let _ = view.worker.cmd_tx.send(Command::Close);
+                if let Some(join) = view.worker.join.take() {
+                    let _ = join.join();
+                }
+            }
+            AppState::Opening { mut worker, .. } => {
+                let _ = worker.cmd_tx.send(Command::Close);
+                if let Some(join) = worker.join.take() {
+                    let _ = join.join();
+                }
+            }
+            _ => {}
+        }
+        self.state = AppState::Empty;
+    }
+
+    fn poll_worker(&mut self, ctx: &egui::Context) {
+        match std::mem::replace(&mut self.state, AppState::Empty) {
+            AppState::Opening { path, worker } => {
+                let mut worker_opt = Some(worker);
+                let mut local_state: Option<AppState> = None;
+                if let Some(w) = worker_opt.as_mut() {
+                    while let Ok(event) = w.event_rx.try_recv() {
+                        match event {
+                            WorkerEvent::Opened {
+                                page_count,
+                                page_sizes_pt,
+                            } => {
+                                let page_heights_pt: Vec<f32> =
+                                    page_sizes_pt.iter().map(|(_, h)| *h).collect();
+                                let tops = page_y_offsets(&page_heights_pt, PAGE_GAP_PT);
+                                let total_h = total_height(&page_heights_pt, PAGE_GAP_PT);
+                                let view = DocView {
+                                    path: path.clone(),
+                                    page_count,
+                                    page_sizes_pt,
+                                    page_tops_pt: tops,
+                                    total_height_pt: total_h,
+                                    zoom: 1.0,
+                                    pending_zoom: None,
+                                    render_zoom_bucket: 100,
+                                    request_id: 1,
+                                    inflight: HashSet::new(),
+                                    failed: HashSet::new(),
+                                    cache: BitmapLruCache::new(DEFAULT_CACHE_BYTES),
+                                    worker: worker_opt.take().expect("worker present"),
+                                    current_page: 0,
+                                };
+                                local_state = Some(AppState::Ready(Box::new(view)));
+                                ctx.request_repaint();
+                                break;
+                            }
+                            WorkerEvent::Fatal(msg) => {
+                                local_state = Some(AppState::Error { message: msg });
+                                break;
+                            }
+                            WorkerEvent::PageReady { .. } | WorkerEvent::PageFailed { .. } => {}
+                        }
+                    }
+                }
+                if let Some(s) = local_state {
+                    self.state = s;
+                } else if let Some(worker) = worker_opt.take() {
+                    self.state = AppState::Opening { path, worker };
+                } else {
+                    self.state = AppState::Error {
+                        message: "worker lost during open".to_string(),
+                    };
+                }
+            }
+            AppState::Ready(mut view) => {
+                let mut fatal: Option<String> = None;
+                while let Ok(event) = view.worker.event_rx.try_recv() {
+                    match event {
+                        WorkerEvent::Opened { .. } => {}
+                        WorkerEvent::PageReady { page, request_id } => {
+                            view.inflight.remove(&RenderKey {
+                                page_index: page.page_index,
+                                scale_bucket: page.scale_bucket,
+                            });
+                            if !is_current(request_id, view.request_id) {
+                                continue;
+                            }
+                            let key = RenderKey {
+                                page_index: page.page_index,
+                                scale_bucket: page.scale_bucket,
+                            };
+                            view.failed.remove(&key);
+                            let bytes = page.rgba.len();
+                            let cached = CachedBitmap {
+                                rgba: page.rgba,
+                                width: page.width,
+                                height: page.height,
+                                texture: None,
+                            };
+                            let evicted = view.cache.put(key, cached, bytes);
+                            for (_, mut _ev) in evicted {
+                                _ev.texture = None;
+                            }
+                            ctx.request_repaint();
+                        }
+                        WorkerEvent::PageFailed {
+                            key,
+                            request_id,
+                            error,
+                        } => {
+                            view.inflight.remove(&key);
+                            if is_current(request_id, view.request_id) {
+                                view.failed.insert(key);
+                                log::warn!("page render failed: {error}");
+                                ctx.request_repaint();
+                            }
+                        }
+                        WorkerEvent::Fatal(msg) => {
+                            fatal = Some(msg);
+                            break;
+                        }
+                    }
+                }
+                if let Some(msg) = fatal {
+                    self.state = AppState::Error { message: msg };
+                } else {
+                    self.state = AppState::Ready(view);
+                }
+            }
+            other => {
+                self.state = other;
+            }
+        }
+    }
+}
+
+fn scale_bucket_for_zoom(zoom: f32) -> u32 {
+    ((zoom * 10.0).round() as u32) * 10
+}
+
+fn is_current(request_id: u64, current: u64) -> bool {
+    request_id == current
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quantizes_zoom_to_bucket() {
+        assert_eq!(scale_bucket_for_zoom(1.01), 100);
+        assert_eq!(scale_bucket_for_zoom(1.26), 130);
+    }
+
+    #[test]
+    fn stale_generation_is_discarded() {
+        assert!(!is_current(2, 3));
+        assert!(is_current(3, 3));
     }
 }
 
 impl eframe::App for PdfMateApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            ui.heading("PdfMate MVP");
+        // Poll events
+        self.poll_worker(ctx);
+
+        // Handle opening transition separately
+        if let AppState::Opening { .. } = &self.state {
+            // This case is handled below by restructuring - should not occur.
+        }
+
+        // Top toolbar
+        let mut open_clicked = false;
+        let mut zoom_in = false;
+        let mut zoom_out = false;
+        let mut fit_width = false;
+        let mut zoom = 1.0;
+        let mut page_info = None;
+
+        if let AppState::Ready(view) = &self.state {
+            zoom = view.zoom;
+            page_info = Some((view.current_page + 1, view.page_count));
+        }
+
+        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
+            let action = show_toolbar(ui, page_info, zoom);
+            open_clicked = action.open;
+            zoom_in = action.zoom_in;
+            zoom_out = action.zoom_out;
+            fit_width = action.fit_width;
         });
+
+        if open_clicked {
+            if let Some(path) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_file() {
+                self.open_pdf(path);
+            }
+        }
+
+        if zoom_in {
+            if let AppState::Ready(view) = &mut self.state {
+                view.zoom = (view.zoom + ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
+                view.pending_zoom = Some((view.zoom, Instant::now()));
+            }
+        }
+        if zoom_out {
+            if let AppState::Ready(view) = &mut self.state {
+                view.zoom = (view.zoom - ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
+                view.pending_zoom = Some((view.zoom, Instant::now()));
+            }
+        }
+        if fit_width {
+            let available_width = ctx.available_rect().width().max(100.0);
+            if let AppState::Ready(view) = &mut self.state {
+                if let Some((w, _)) = view.page_sizes_pt.first() {
+                    let target = (available_width - 40.0) / (*w).max(1.0);
+                    view.zoom = target.clamp(MIN_ZOOM, MAX_ZOOM);
+                    view.pending_zoom = Some((view.zoom, Instant::now()));
+                }
+            }
+        }
+
+        let ctrl_wheel = ctx.input(|i| i.modifiers.ctrl && i.raw_scroll_delta.y != 0.0);
+        if ctrl_wheel {
+            let delta = ctx.input(|i| i.raw_scroll_delta.y);
+            if let AppState::Ready(view) = &mut self.state {
+                let factor = if delta > 0.0 { 1.1 } else { 1.0 / 1.1 };
+                view.zoom = (view.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+                view.pending_zoom = Some((view.zoom, Instant::now()));
+            }
+        }
+
+        self.apply_pending_zoom();
+
+        // Main panel
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.label("Open a PDF to begin.");
+            match &mut self.state {
+                AppState::Empty => {
+                    ui.centered_and_justified(|ui| {
+                        ui.label("Open a PDF to begin.");
+                    });
+                }
+                AppState::Opening { path, .. } => {
+                    ui.centered_and_justified(|ui| {
+                        ui.label(format!("Opening {}...", path.display()));
+                    });
+                }
+                AppState::Error { message } => {
+                    ui.centered_and_justified(|ui| {
+                        ui.colored_label(Color32::RED, format!("Error: {message}"));
+                    });
+                }
+                AppState::Ready(view) => {
+                    render_doc(ui, view);
+                }
+            }
         });
+
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+}
+
+fn render_doc(ui: &mut egui::Ui, view: &mut DocView) {
+
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let zoom = view.zoom;
+            let page_gap = PAGE_GAP_PT * zoom;
+            let page_heights_screen: Vec<f32> = view
+                .page_sizes_pt
+                .iter()
+                .map(|(_, h)| h * zoom)
+                .collect();
+            let tops = page_y_offsets(&page_heights_screen, page_gap);
+            let total_h = total_height(&page_heights_screen, page_gap);
+
+            let (rect, _response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), total_h.max(1.0)), Sense::hover());
+            let scroll_offset = ui.clip_rect().top() - rect.top();
+            let viewport_h = ui.clip_rect().height();
+
+            let range = visible_page_range(&tops, &page_heights_screen, scroll_offset.max(0.0), viewport_h, PREFETCH_PAGES);
+
+            let mut current_page = *range.start();
+            let center_y = scroll_offset.max(0.0) + viewport_h / 2.0;
+            let mut best_dist = f32::INFINITY;
+
+            for page_index in range.clone() {
+                let top = tops[page_index];
+                let h = page_heights_screen[page_index];
+                let mid = top + h / 2.0;
+                let dist = (mid - center_y).abs();
+                if dist < best_dist {
+                    best_dist = dist;
+                    current_page = page_index;
+                }
+            }
+            view.current_page = current_page;
+
+            // Dispatch render requests for visible+prefetch pages
+            let target_bucket = view.render_zoom_bucket;
+            let mut want: Vec<usize> = range.clone().collect();
+            want.sort_by_key(|&p| {
+                let top = tops[p];
+                let h = page_heights_screen[p];
+                let mid = top + h / 2.0;
+                (mid - center_y).abs() as i32
+            });
+
+            for page_index in want {
+                let key = RenderKey {
+                    page_index,
+                    scale_bucket: target_bucket,
+                };
+                if view.cache.contains(&key) || view.inflight.contains(&key) || view.failed.contains(&key) {
+                    continue;
+                }
+                view.inflight.insert(key);
+                let _ = view.worker.cmd_tx.send(Command::Render {
+                    key,
+                    request_id: view.request_id,
+                    pixels_per_point: ui.ctx().pixels_per_point(),
+                });
+            }
+
+            // Draw visible pages
+            for page_index in range {
+                let key = RenderKey {
+                    page_index,
+                    scale_bucket: target_bucket,
+                };
+                let page_w_pt = view.page_sizes_pt[page_index].0;
+                let w = page_w_pt * zoom;
+                let h = page_heights_screen[page_index];
+                let x = rect.left() + ((rect.width() - w) / 2.0).max(0.0);
+                let y = rect.top() + tops[page_index];
+                let page_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+
+                let mut drew = false;
+                if let Some(cached) = view.cache.get_mut(&key) {
+                    if cached.texture.is_none() {
+                        let image = ColorImage::from_rgba_unmultiplied(
+                            [cached.width as usize, cached.height as usize],
+                            &cached.rgba,
+                        );
+                        let tex = ui.ctx().load_texture(
+                            format!("page-{}-{}", key.page_index, key.scale_bucket),
+                            image,
+                            TextureOptions::LINEAR,
+                        );
+                        cached.texture = Some(tex);
+                    }
+                    if let Some(tex) = &cached.texture {
+                        ui.painter().image(
+                            tex.id(),
+                            page_rect,
+                            Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                        drew = true;
+                    }
+                }
+
+                if !drew {
+                    ui.painter().rect_filled(page_rect, 2.0, Color32::from_gray(40));
+                    ui.painter().rect_stroke(page_rect, 2.0, Stroke::new(1.0, Color32::from_gray(80)));
+                    let label = if view.failed.contains(&key) {
+                        format!("Failed to render page {}", page_index + 1)
+                    } else {
+                        format!("Loading page {}...", page_index + 1)
+                    };
+                    ui.painter().text(
+                        page_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        label,
+                        egui::FontId::proportional(16.0),
+                        Color32::LIGHT_GRAY,
+                    );
+                }
+            }
+        });
+}
+
+impl PdfMateApp {
+    fn apply_pending_zoom(&mut self) {
+        if let AppState::Ready(view) = &mut self.state {
+            if let Some((z, at)) = view.pending_zoom {
+                if at.elapsed() >= Duration::from_millis(ZOOM_DEBOUNCE_MS) {
+                    let new_bucket = scale_bucket_for_zoom(z);
+                    if new_bucket != view.render_zoom_bucket {
+                        view.render_zoom_bucket = new_bucket;
+                        view.request_id += 1;
+                        view.inflight.clear();
+                        view.failed.clear();
+                    }
+                    view.pending_zoom = None;
+                }
+            }
+        }
     }
 }
