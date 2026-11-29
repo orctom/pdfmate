@@ -31,25 +31,26 @@ impl PdfDoc {
     }
 
     pub fn page_size_pt(&self, index: usize) -> Result<(f32, f32), EngineError> {
+        let (x0, y0, x1, y1) = self.page_bounds_pt(index)?;
+        Ok(((x1 - x0).max(1.0), (y1 - y0).max(1.0)))
+    }
+
+    pub fn page_bounds_pt(&self, index: usize) -> Result<(f32, f32, f32, f32), EngineError> {
         if index >= self.page_count {
             return Err(EngineError::PageOutOfRange {
                 page: index,
                 count: self.page_count,
             });
         }
-        let page = self.doc.load_page(index as i32).map_err(|e| {
-            EngineError::PageLoadFailed {
-                page: index,
-                message: e.to_string(),
-            }
+        let page = self.doc.load_page(index as i32).map_err(|e| EngineError::PageLoadFailed {
+            page: index,
+            message: e.to_string(),
         })?;
         let bounds = page.bounds().map_err(|e| EngineError::PageLoadFailed {
             page: index,
             message: e.to_string(),
         })?;
-        let width = (bounds.x1 - bounds.x0).max(1.0);
-        let height = (bounds.y1 - bounds.y0).max(1.0);
-        Ok((width, height))
+        Ok((bounds.x0, bounds.y0, bounds.x1, bounds.y1))
     }
 
     pub fn toc(&self) -> Vec<crate::engine::toc::TocNode> {

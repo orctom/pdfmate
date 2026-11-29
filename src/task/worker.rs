@@ -62,17 +62,23 @@ fn handle_command(
                 Ok(opened) => {
                     let page_count = opened.page_count();
                     let mut page_sizes_pt = Vec::with_capacity(page_count);
+                    let mut page_bounds_pt = Vec::with_capacity(page_count);
                     let mut failed_pages = Vec::new();
                     let mut fallback_size = (595.0_f32, 842.0_f32);
+                    let mut fallback_bounds = (0.0_f32, 0.0_f32, 595.0_f32, 842.0_f32);
                     for i in 0..page_count {
-                        match opened.page_size_pt(i) {
-                            Ok(size) => {
+                        match opened.page_bounds_pt(i) {
+                            Ok(bounds) => {
+                                let size = ((bounds.2 - bounds.0).max(1.0), (bounds.3 - bounds.1).max(1.0));
                                 fallback_size = size;
+                                fallback_bounds = bounds;
                                 page_sizes_pt.push(size);
+                                page_bounds_pt.push(bounds);
                             }
                             Err(_) => {
                                 failed_pages.push(i);
                                 page_sizes_pt.push(fallback_size);
+                                page_bounds_pt.push(fallback_bounds);
                             }
                         }
                     }
@@ -81,6 +87,7 @@ fn handle_command(
                     let _ = event_tx.send(WorkerEvent::Opened {
                         page_count,
                         page_sizes_pt,
+                        page_bounds_pt,
                         failed_pages,
                         toc,
                     });
@@ -120,6 +127,18 @@ fn handle_command(
                     });
                 }
             }
+            LoopControl::Continue
+        }
+        Command::SearchStart { search_id, .. } => {
+            let _ = event_tx.send(WorkerEvent::SearchFinished {
+                search_id,
+                total_matches: 0,
+                truncated: false,
+            });
+            LoopControl::Continue
+        }
+        Command::SearchCancel { search_id } => {
+            let _ = event_tx.send(WorkerEvent::SearchCancelled { search_id });
             LoopControl::Continue
         }
         Command::Close => LoopControl::Stop,
@@ -195,5 +214,28 @@ mod tests {
             }
             Ok(msg) => panic!("expected disconnected, got {msg:?}"),
         }
+    }
+
+    #[test]
+    fn worker_opened_includes_page_bounds() {
+        let worker = spawn_worker();
+        worker
+            .cmd_tx
+            .send(Command::Open("tests/fixtures/small.pdf".into()))
+            .unwrap();
+        let mut got_bounds = None;
+        for _ in 0..200 {
+            if let Ok(ev) = worker.event_rx.recv_timeout(Duration::from_millis(50)) {
+                if let WorkerEvent::Opened { page_bounds_pt, .. } = ev {
+                    got_bounds = Some(page_bounds_pt);
+                    break;
+                }
+            }
+        }
+        let bounds = got_bounds.expect("opened bounds");
+        assert_eq!(bounds.len(), 1);
+        assert!(bounds[0].2 > bounds[0].0);
+        assert!(bounds[0].3 > bounds[0].1);
+        let _ = worker.cmd_tx.send(Command::Close);
     }
 }

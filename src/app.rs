@@ -43,6 +43,7 @@ struct DocView {
     path: PathBuf,
     page_count: usize,
     page_sizes_pt: Vec<(f32, f32)>,
+    page_bounds_pt: Vec<(f32, f32, f32, f32)>,
     page_tops_pt: Vec<f32>,
     total_height_pt: f32,
     zoom: f32,
@@ -166,6 +167,7 @@ impl PdfMateApp {
                                 WorkerEvent::Opened {
                                     page_count,
                                     page_sizes_pt,
+                                    page_bounds_pt,
                                     failed_pages,
                                     toc,
                                 } => {
@@ -187,6 +189,7 @@ impl PdfMateApp {
                                         path: path.clone(),
                                         page_count,
                                         page_sizes_pt,
+                                        page_bounds_pt,
                                         page_tops_pt: tops,
                                         total_height_pt: total_h,
                                         zoom: 1.0,
@@ -247,6 +250,7 @@ impl PdfMateApp {
                                 }
                                 WorkerEvent::PageReady { .. }
                                 | WorkerEvent::PageFailed { .. } => {}
+                                _ => {}
                             },
                             Err(crossbeam_channel::TryRecvError::Empty) => break,
                             Err(crossbeam_channel::TryRecvError::Disconnected) => {
@@ -317,6 +321,7 @@ impl PdfMateApp {
                                 fatal = Some(msg);
                                 break;
                             }
+                            _ => {}
                         },
                         Err(crossbeam_channel::TryRecvError::Empty) => break,
                         Err(crossbeam_channel::TryRecvError::Disconnected) => {
