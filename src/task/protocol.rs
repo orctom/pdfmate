@@ -16,6 +16,31 @@ pub struct SearchRect {
     pub y1: f32,
 }
 
+#[derive(Debug, Clone)]
+pub struct TextChar {
+    pub bbox: (f32, f32, f32, f32),
+    pub ch: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct TextLine {
+    pub bbox: (f32, f32, f32, f32),
+    pub chars: Vec<TextChar>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TextBlock {
+    pub bbox: (f32, f32, f32, f32),
+    pub lines: Vec<TextLine>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PageText {
+    pub page_index: usize,
+    pub bounds_pt: (f32, f32, f32, f32),
+    pub blocks: Vec<TextBlock>,
+}
+
 #[derive(Debug)]
 pub enum Command {
     Open(PathBuf),
@@ -30,6 +55,10 @@ pub enum Command {
     },
     SearchCancel {
         search_id: u64,
+    },
+    GetPageText {
+        page_index: usize,
+        request_id: u64,
     },
     Close,
 }
@@ -72,6 +101,15 @@ pub enum WorkerEvent {
     },
     SearchFailed {
         search_id: u64,
+        message: String,
+    },
+    PageTextReady {
+        request_id: u64,
+        text: PageText,
+    },
+    PageTextFailed {
+        request_id: u64,
+        page_index: usize,
         message: String,
     },
     Fatal(String),

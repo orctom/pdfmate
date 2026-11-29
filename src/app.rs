@@ -397,6 +397,7 @@ impl PdfMateApp {
                                     view.search_status = SearchStatus::Failed(message);
                                 }
                             }
+                            _ => {}
                         },
                         Err(crossbeam_channel::TryRecvError::Empty) => break,
                         Err(crossbeam_channel::TryRecvError::Disconnected) => {

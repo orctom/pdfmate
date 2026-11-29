@@ -169,6 +169,78 @@ impl PdfDoc {
         }
         Ok(out)
     }
+
+    pub fn extract_page_text(
+        &self,
+        index: usize,
+    ) -> Result<crate::task::protocol::PageText, EngineError> {
+        if index >= self.page_count {
+            return Err(EngineError::PageOutOfRange {
+                page: index,
+                count: self.page_count,
+            });
+        }
+        let page = self
+            .doc
+            .load_page(index as i32)
+            .map_err(|e| EngineError::PageLoadFailed {
+                page: index,
+                message: e.to_string(),
+            })?;
+        let bounds = page.bounds().map_err(|e| EngineError::PageLoadFailed {
+            page: index,
+            message: e.to_string(),
+        })?;
+        let bounds_pt = (bounds.x0, bounds.y0, bounds.x1, bounds.y1);
+        let text_page = page
+            .to_text_page(mupdf::TextPageOptions::PRESERVE_LIGATURES)
+            .map_err(|e| EngineError::RenderFailed {
+                page: index,
+                message: format!("text page failed: {e}"),
+            })?;
+        let mut blocks = Vec::new();
+        for block in text_page.blocks() {
+            if block.r#type() != mupdf::text_page::TextBlockType::Text {
+                continue;
+            }
+            let mut lines = Vec::new();
+            for line in block.lines() {
+                let mut chars = Vec::new();
+                for ch in line.chars() {
+                    let Some(c) = ch.char() else { continue };
+                    let q = ch.quad();
+                    let bbox = normalize_quad(
+                        q.ul.x, q.ul.y, q.ur.x, q.ur.y, q.ll.x, q.ll.y, q.lr.x, q.lr.y,
+                    );
+                    chars.push(crate::task::protocol::TextChar {
+                        bbox,
+                        ch: c.to_string(),
+                    });
+                }
+                if chars.is_empty() {
+                    continue;
+                }
+                let lb = line.bounds();
+                lines.push(crate::task::protocol::TextLine {
+                    bbox: (lb.x0, lb.y0, lb.x1, lb.y1),
+                    chars,
+                });
+            }
+            if lines.is_empty() {
+                continue;
+            }
+            let bb = block.bounds();
+            blocks.push(crate::task::protocol::TextBlock {
+                bbox: (bb.x0, bb.y0, bb.x1, bb.y1),
+                lines,
+            });
+        }
+        Ok(crate::task::protocol::PageText {
+            page_index: index,
+            bounds_pt,
+            blocks,
+        })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -187,6 +259,23 @@ fn quad_to_search_rect(
     let y0 = uly.min(ury).min(lly).min(lry);
     let y1 = uly.max(ury).max(lly).max(lry);
     SearchRect { x0, y0, x1, y1 }
+}
+
+fn normalize_quad(
+    ulx: f32,
+    uly: f32,
+    urx: f32,
+    ury: f32,
+    llx: f32,
+    lly: f32,
+    lrx: f32,
+    lry: f32,
+) -> (f32, f32, f32, f32) {
+    let x0 = ulx.min(urx).min(llx).min(lrx);
+    let x1 = ulx.max(urx).max(llx).max(lrx);
+    let y0 = uly.min(ury).min(lly).min(lry);
+    let y1 = uly.max(ury).max(lly).max(lry);
+    (x0, y0, x1, y1)
 }
 
 fn pixmap_to_rgba(pixmap: &mupdf::Pixmap) -> Vec<u8> {

@@ -259,6 +259,32 @@ fn handle_command(
             }
             LoopControl::Continue
         }
+        Command::GetPageText {
+            page_index,
+            request_id,
+        } => {
+            let Some(doc) = doc.as_ref() else {
+                let _ = event_tx.send(WorkerEvent::PageTextFailed {
+                    request_id,
+                    page_index,
+                    message: "no document open".to_string(),
+                });
+                return LoopControl::Continue;
+            };
+            match doc.extract_page_text(page_index) {
+                Ok(text) => {
+                    let _ = event_tx.send(WorkerEvent::PageTextReady { request_id, text });
+                }
+                Err(e) => {
+                    let _ = event_tx.send(WorkerEvent::PageTextFailed {
+                        request_id,
+                        page_index,
+                        message: e.to_string(),
+                    });
+                }
+            }
+            LoopControl::Continue
+        }
         Command::Close => {
             *active_search = None;
             LoopControl::Stop
@@ -451,6 +477,52 @@ mod tests {
             }
         }
         assert!(got_render);
+        let _ = worker.cmd_tx.send(Command::Close);
+    }
+
+    #[test]
+    fn worker_get_page_text_returns_text() {
+        let worker = spawn_worker();
+        worker
+            .cmd_tx
+            .send(Command::Open("tests/fixtures/search_text.pdf".into()))
+            .unwrap();
+        for _ in 0..200 {
+            if let Ok(WorkerEvent::Opened { .. }) =
+                worker.event_rx.recv_timeout(Duration::from_millis(50))
+            {
+                break;
+            }
+        }
+        worker
+            .cmd_tx
+            .send(Command::GetPageText {
+                page_index: 0,
+                request_id: 7,
+            })
+            .unwrap();
+        let mut got = None;
+        for _ in 0..200 {
+            if let Ok(ev) = worker.event_rx.recv_timeout(Duration::from_millis(50)) {
+                if let WorkerEvent::PageTextReady { request_id, text } = ev {
+                    if request_id == 7 {
+                        got = Some(text);
+                        break;
+                    }
+                }
+            }
+        }
+        let text = got.expect("page text");
+        assert_eq!(text.page_index, 0);
+        assert!(!text.blocks.is_empty());
+        let all: String = text
+            .blocks
+            .iter()
+            .flat_map(|b| b.lines.iter())
+            .flat_map(|l| l.chars.iter())
+            .map(|c| c.ch.as_str())
+            .collect();
+        assert!(all.contains("Search"));
         let _ = worker.cmd_tx.send(Command::Close);
     }
 }
