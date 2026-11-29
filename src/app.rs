@@ -214,6 +214,58 @@ fn hit_test_page_text(
     best.map(|(_, p)| p)
 }
 
+fn evict_text_cache(
+    cache: &mut HashMap<usize, crate::task::protocol::PageText>,
+    selected_pages: &HashSet<usize>,
+    cap: usize,
+) {
+    if cache.len() <= cap {
+        return;
+    }
+    let mut keys: Vec<usize> = cache.keys().copied().collect();
+    keys.sort_unstable();
+    for k in keys {
+        if cache.len() <= cap {
+            break;
+        }
+        if selected_pages.contains(&k) {
+            continue;
+        }
+        cache.remove(&k);
+    }
+}
+
+fn update_click_count(
+    last: &mut Option<(egui::Pos2, Instant, u32)>,
+    pos: egui::Pos2,
+    now: Instant,
+) -> u32 {
+    let count = match last {
+        Some((last_pos, last_time, last_count))
+            if now.duration_since(*last_time) <= Duration::from_millis(500)
+                && last_pos.distance(pos) <= 5.0 =>
+        {
+            (*last_count % 3) + 1
+        }
+        _ => 1,
+    };
+    *last = Some((pos, now, count));
+    count
+}
+
+fn request_page_text_if_needed(view: &mut DocView, page_index: usize) {
+    if view.text_cache.contains_key(&page_index) || view.text_inflight.contains(&page_index) {
+        return;
+    }
+    view.text_request_id += 1;
+    let request_id = view.text_request_id;
+    view.text_inflight.insert(page_index);
+    let _ = view.worker.cmd_tx.send(Command::GetPageText {
+        page_index,
+        request_id,
+    });
+}
+
 struct DocView {
     path: PathBuf,
     page_count: usize,
@@ -243,6 +295,11 @@ struct DocView {
     matches_by_page: HashMap<usize, Vec<crate::task::protocol::SearchRect>>,
     global_matches: Vec<(usize, usize)>,
     current_match: Option<usize>,
+    text_cache: HashMap<usize, crate::task::protocol::PageText>,
+    text_inflight: HashSet<usize>,
+    text_request_id: u64,
+    selection: Option<SelectionState>,
+    last_click: Option<(egui::Pos2, Instant, u32)>,
 }
 
 pub struct PdfMateApp {
@@ -392,6 +449,11 @@ impl PdfMateApp {
                                         matches_by_page: HashMap::new(),
                                         global_matches: Vec::new(),
                                         current_match: None,
+                                        text_cache: HashMap::new(),
+                                        text_inflight: HashSet::new(),
+                                        text_request_id: 0,
+                                        selection: None,
+                                        last_click: None,
                                     };
                                     let path_key = normalize_path_key(&view.path);
                                     self.app_state
@@ -563,7 +625,30 @@ impl PdfMateApp {
                                     view.search_status = SearchStatus::Failed(message);
                                 }
                             }
-                            _ => {}
+                            WorkerEvent::PageTextReady { request_id: _, text } => {
+                                if view.text_inflight.remove(&text.page_index) {
+                                    view.text_cache.insert(text.page_index, text);
+                                    let selected_pages = view
+                                        .selection
+                                        .as_ref()
+                                        .map(|s| {
+                                            let (start, end) =
+                                                ordered_text_pos(s.anchor.clone(), s.focus.clone());
+                                            (start.page..=end.page).collect::<HashSet<usize>>()
+                                        })
+                                        .unwrap_or_default();
+                                    evict_text_cache(&mut view.text_cache, &selected_pages, 32);
+                                }
+                            }
+                            WorkerEvent::PageTextFailed {
+                                request_id: _,
+                                page_index,
+                                message,
+                            } => {
+                                if view.text_inflight.remove(&page_index) {
+                                    log::warn!("page text failed: {page_index}: {message}");
+                                }
+                            }
                         },
                         Err(crossbeam_channel::TryRecvError::Empty) => break,
                         Err(crossbeam_channel::TryRecvError::Disconnected) => {
@@ -849,6 +934,24 @@ mod tests {
         let (start, end) = select_line_at(&page, TextPos { page: 0, block: 0, line: 0, char: 3 }).unwrap();
         assert_eq!(start.char, 0);
         assert_eq!(end.char, 4);
+    }
+
+    fn sample_page_text_with_page(i: usize) -> PageText {
+        let mut p = sample_page_text();
+        p.page_index = i;
+        p
+    }
+
+    #[test]
+    fn text_cache_evicts_oldest_non_selected_page() {
+        let mut cache = HashMap::new();
+        for i in 0..33usize {
+            cache.insert(i, sample_page_text_with_page(i));
+        }
+        let selected = std::collections::HashSet::from([31usize]);
+        evict_text_cache(&mut cache, &selected, 32);
+        assert_eq!(cache.len(), 32);
+        assert!(cache.contains_key(&31));
     }
 }
 
@@ -1198,10 +1301,89 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
             let tops = page_y_offsets(&page_heights_screen, page_gap);
             let total_h = total_height(&page_heights_screen, page_gap);
 
-            let (rect, _response) = ui.allocate_exact_size(
+            let (rect, response) = ui.allocate_exact_size(
                 Vec2::new(ui.available_width(), total_h.max(1.0)),
-                Sense::hover(),
+                Sense::click_and_drag(),
             );
+
+            // Text selection interactions
+            let pointer_pos = response.interact_pointer_pos().or_else(|| ui.ctx().pointer_hover_pos());
+            let primary_down = ui.input(|i| i.pointer.primary_down());
+            let primary_released = ui.input(|i| i.pointer.primary_released());
+            let click_count = if response.clicked() || response.double_clicked() || response.triple_clicked() {
+                if response.triple_clicked() { 3 } else if response.double_clicked() { 2 } else { 1 }
+            } else { 0 };
+
+            if let Some(pos) = pointer_pos {
+                // Find page under pointer
+                let mut hit_page: Option<(usize, Rect)> = None;
+                for page_index in 0..view.page_count.min(tops.len()) {
+                    let h = page_heights_screen[page_index];
+                    let w = view.page_sizes_pt[page_index].0 * zoom;
+                    let x = rect.left() + ((rect.width() - w) / 2.0).max(0.0);
+                    let y = rect.top() + tops[page_index];
+                    let page_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+                    if page_rect.contains(pos) {
+                        hit_page = Some((page_index, page_rect));
+                        break;
+                    }
+                }
+
+                if let Some((page_index, page_rect)) = hit_page {
+                    let bounds = view
+                        .page_bounds_pt
+                        .get(page_index)
+                        .copied()
+                        .unwrap_or((0.0, 0.0, view.page_sizes_pt[page_index].0, view.page_sizes_pt[page_index].1));
+                    let page_x = (pos.x - page_rect.left()) / zoom + bounds.0;
+                    let page_y = (pos.y - page_rect.top()) / zoom + bounds.1;
+
+                    if click_count > 0 {
+                        request_page_text_if_needed(view, page_index);
+                        if let Some(page_text) = view.text_cache.get(&page_index).cloned() {
+                            if let Some(hit) = hit_test_page_text(&page_text, page_x, page_y) {
+                                if click_count >= 3 {
+                                    if let Some((s, e)) = select_line_at(&page_text, hit) {
+                                        view.selection = Some(SelectionState { anchor: s, focus: e, selecting: false });
+                                    }
+                                } else if click_count == 2 {
+                                    if let Some((s, e)) = select_word_at(&page_text, hit) {
+                                        view.selection = Some(SelectionState { anchor: s, focus: e, selecting: false });
+                                    }
+                                } else {
+                                    view.selection = Some(SelectionState { anchor: hit.clone(), focus: hit, selecting: true });
+                                }
+                            } else if click_count == 1 {
+                                view.selection = None;
+                            }
+                        } else if click_count == 1 {
+                            view.selection = None;
+                        }
+                    } else if response.dragged() && primary_down {
+                        let selecting = view.selection.as_ref().map(|s| s.selecting).unwrap_or(false);
+                        if selecting {
+                            request_page_text_if_needed(view, page_index);
+                            if let Some(page_text) = view.text_cache.get(&page_index).cloned() {
+                                if let Some(hit) = hit_test_page_text(&page_text, page_x, page_y) {
+                                    if let Some(sel) = view.selection.as_mut() {
+                                        if sel.selecting {
+                                            sel.focus = hit;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if click_count == 1 {
+                    view.selection = None;
+                }
+            }
+
+            if primary_released {
+                if let Some(sel) = view.selection.as_mut() {
+                    sel.selecting = false;
+                }
+            }
             if let Some(y) = view.pending_scroll_y.take() {
                 let target_rect = Rect::from_min_size(
                     Pos2::new(rect.left(), rect.top() + y.max(0.0)),
