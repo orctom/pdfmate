@@ -10,6 +10,9 @@ pub struct ToolbarAction {
     pub open_recent: Option<String>,
     pub clear_recent: bool,
     pub remove_missing_recent: bool,
+    pub search_submit: bool,
+    pub search_prev: bool,
+    pub search_next: bool,
 }
 
 pub fn show_toolbar(
@@ -18,6 +21,8 @@ pub fn show_toolbar(
     zoom: f32,
     has_failed: bool,
     recent_files: &[String],
+    search_input: &mut String,
+    search_status: &str,
 ) -> ToolbarAction {
     let mut action = ToolbarAction {
         open: false,
@@ -29,6 +34,9 @@ pub fn show_toolbar(
         open_recent: None,
         clear_recent: false,
         remove_missing_recent: false,
+        search_submit: false,
+        search_prev: false,
+        search_next: false,
     };
 
     ui.horizontal(|ui| {
@@ -82,6 +90,24 @@ pub fn show_toolbar(
         }
         if has_failed && ui.button("Retry failed").clicked() {
             action.retry_failed = true;
+        }
+        ui.separator();
+        let response = ui.add(
+            egui::TextEdit::singleline(search_input)
+                .hint_text("Search")
+                .desired_width(220.0),
+        );
+        if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            action.search_submit = true;
+        }
+        if ui.button("Prev").clicked() {
+            action.search_prev = true;
+        }
+        if ui.button("Next").clicked() {
+            action.search_next = true;
+        }
+        if !search_status.is_empty() {
+            ui.label(search_status);
         }
         ui.separator();
         if let Some((current, total)) = page_info {

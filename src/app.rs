@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -39,6 +39,15 @@ struct CachedBitmap {
     texture: Option<TextureHandle>,
 }
 
+#[derive(Debug, Clone)]
+enum SearchStatus {
+    Idle,
+    Running,
+    Done,
+    Cancelled,
+    Failed(String),
+}
+
 struct DocView {
     path: PathBuf,
     page_count: usize,
@@ -61,6 +70,15 @@ struct DocView {
     scroll_to_page: Option<usize>,
     pending_scroll_y: Option<f32>,
     last_scroll_y: f32,
+    search_input: String,
+    active_query: Option<String>,
+    search_id_counter: u64,
+    search_status: SearchStatus,
+    search_total: usize,
+    search_truncated: bool,
+    matches_by_page: HashMap<usize, Vec<crate::task::protocol::SearchRect>>,
+    global_matches: Vec<(usize, usize)>,
+    current_match: Option<usize>,
 }
 
 pub struct PdfMateApp {
@@ -207,6 +225,15 @@ impl PdfMateApp {
                                         scroll_to_page: None,
                                         pending_scroll_y: None,
                                         last_scroll_y: 0.0,
+                                        search_input: String::new(),
+                                        active_query: None,
+                                        search_id_counter: 0,
+                                        search_status: SearchStatus::Idle,
+                                        search_total: 0,
+                                        search_truncated: false,
+                                        matches_by_page: HashMap::new(),
+                                        global_matches: Vec::new(),
+                                        current_match: None,
                                     };
                                     let path_key = normalize_path_key(&view.path);
                                     self.app_state
@@ -321,7 +348,47 @@ impl PdfMateApp {
                                 fatal = Some(msg);
                                 break;
                             }
-                            _ => {}
+                            WorkerEvent::SearchStarted { search_id, .. } => {
+                                if search_event_is_current(search_id, view.search_id_counter) {
+                                    view.search_status = SearchStatus::Running;
+                                }
+                            }
+                            WorkerEvent::SearchPageResult { search_id, page_index, matches } => {
+                                if search_event_is_current(search_id, view.search_id_counter) {
+                                    if !matches.is_empty() {
+                                        let start_idx = view.matches_by_page.get(&page_index).map(|v| v.len()).unwrap_or(0);
+                                        let page_matches = view.matches_by_page.entry(page_index).or_default();
+                                        for (i, m) in matches.iter().enumerate() {
+                                            page_matches.push(*m);
+                                            view.global_matches.push((page_index, start_idx + i));
+                                        }
+                                        view.search_total = view.global_matches.len();
+                                        if view.current_match.is_none() {
+                                            view.current_match = Some(0);
+                                            if let Some((p, _)) = view.global_matches.first().copied() {
+                                                view.scroll_to_page = Some(p);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            WorkerEvent::SearchFinished { search_id, total_matches, truncated } => {
+                                if search_event_is_current(search_id, view.search_id_counter) {
+                                    view.search_status = SearchStatus::Done;
+                                    view.search_total = total_matches;
+                                    view.search_truncated = truncated;
+                                }
+                            }
+                            WorkerEvent::SearchCancelled { search_id } => {
+                                if search_event_is_current(search_id, view.search_id_counter) {
+                                    view.search_status = SearchStatus::Cancelled;
+                                }
+                            }
+                            WorkerEvent::SearchFailed { search_id, message } => {
+                                if search_event_is_current(search_id, view.search_id_counter) {
+                                    view.search_status = SearchStatus::Failed(message);
+                                }
+                            }
                         },
                         Err(crossbeam_channel::TryRecvError::Empty) => break,
                         Err(crossbeam_channel::TryRecvError::Disconnected) => {
@@ -353,6 +420,66 @@ fn is_current(request_id: u64, current: u64) -> bool {
     request_id == current
 }
 
+fn next_match_index(current: Option<usize>, len: usize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    Some(match current {
+        Some(i) => (i + 1) % len,
+        None => 0,
+    })
+}
+
+fn prev_match_index(current: Option<usize>, len: usize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    Some(match current {
+        Some(0) | None => len - 1,
+        Some(i) => i - 1,
+    })
+}
+
+fn search_event_is_current(event_id: u64, current_id: u64) -> bool {
+    event_id == current_id
+}
+
+fn should_start_search(active_query: Option<&str>, input: &str, has_results: bool) -> bool {
+    if input.trim().is_empty() {
+        return false;
+    }
+    match active_query {
+        Some(q) if q == input => !has_results,
+        _ => true,
+    }
+}
+
+fn search_status_text(view: &DocView) -> String {
+    match &view.search_status {
+        SearchStatus::Idle => String::new(),
+        SearchStatus::Running => {
+            if view.search_total > 0 {
+                format!("Searching... {} found", view.search_total)
+            } else {
+                "Searching...".to_string()
+            }
+        }
+        SearchStatus::Done => {
+            if view.search_total == 0 {
+                "No matches".to_string()
+            } else if view.search_truncated {
+                format!("{} matches (truncated)", view.search_total)
+            } else if let Some(idx) = view.current_match {
+                format!("{}/{}", idx + 1, view.search_total)
+            } else {
+                format!("{} matches", view.search_total)
+            }
+        }
+        SearchStatus::Cancelled => "Cancelled".to_string(),
+        SearchStatus::Failed(msg) => format!("Search failed: {msg}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,6 +502,26 @@ mod tests {
         assert!(!is_current(9, current_request_id));
         assert!(!is_current(11, current_request_id));
         assert!(is_current(10, current_request_id));
+    }
+
+    #[test]
+    fn next_match_wraps_around() {
+        assert_eq!(next_match_index(Some(0), 3), Some(1));
+        assert_eq!(next_match_index(Some(2), 3), Some(0));
+        assert_eq!(next_match_index(None, 3), Some(0));
+    }
+
+    #[test]
+    fn stale_search_event_is_ignored() {
+        assert!(!search_event_is_current(5, 6));
+        assert!(search_event_is_current(6, 6));
+    }
+
+    #[test]
+    fn enter_on_same_query_without_results_starts_search() {
+        assert!(should_start_search(Some("abc"), "abc", false));
+        assert!(!should_start_search(Some("abc"), "abc", true));
+        assert!(should_start_search(Some("abc"), "def", true));
     }
 }
 
@@ -403,24 +550,43 @@ impl eframe::App for PdfMateApp {
         let mut open_recent: Option<String> = None;
         let mut clear_recent = false;
         let mut remove_missing_recent = false;
-        let mut zoom = 1.0;
-        let mut page_info = None;
-        let mut has_failed = false;
+        let mut search_submit = false;
+        let mut search_prev = false;
+        let mut search_next = false;
 
-        if let AppState::Ready(view) = &self.state {
-            zoom = view.zoom;
-            page_info = Some((view.current_page + 1, view.page_count));
-            has_failed = !view.failed.is_empty();
-        }
         let recent_files: Vec<String> = self
             .app_state
             .recent_files
             .iter()
             .map(|f| f.path.clone())
             .collect();
+        let mut dummy_search = String::new();
+        let search_status = match &self.state {
+            AppState::Ready(view) => search_status_text(view),
+            _ => String::new(),
+        };
 
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
-            let action = show_toolbar(ui, page_info, zoom, has_failed, &recent_files);
+            let action = match &mut self.state {
+                AppState::Ready(view) => show_toolbar(
+                    ui,
+                    Some((view.current_page + 1, view.page_count)),
+                    view.zoom,
+                    !view.failed.is_empty(),
+                    &recent_files,
+                    &mut view.search_input,
+                    &search_status,
+                ),
+                _ => show_toolbar(
+                    ui,
+                    None,
+                    1.0,
+                    false,
+                    &recent_files,
+                    &mut dummy_search,
+                    &search_status,
+                ),
+            };
             open_clicked = action.open;
             zoom_in = action.zoom_in;
             zoom_out = action.zoom_out;
@@ -430,6 +596,9 @@ impl eframe::App for PdfMateApp {
             open_recent = action.open_recent;
             clear_recent = action.clear_recent;
             remove_missing_recent = action.remove_missing_recent;
+            search_submit = action.search_submit;
+            search_prev = action.search_prev;
+            search_next = action.search_next;
             if let Some(msg) = &self.status_message {
                 ui.colored_label(Color32::YELLOW, msg);
             }
@@ -475,6 +644,48 @@ impl eframe::App for PdfMateApp {
         if toggle_toc {
             if let AppState::Ready(view) = &mut self.state {
                 view.toc_visible = !view.toc_visible;
+            }
+        }
+
+        if search_submit || search_next || search_prev {
+            if let AppState::Ready(view) = &mut self.state {
+                let input = view.search_input.clone();
+                if input.trim().is_empty() {
+                    view.active_query = None;
+                    view.search_status = SearchStatus::Idle;
+                    view.search_total = 0;
+                    view.search_truncated = false;
+                    view.matches_by_page.clear();
+                    view.global_matches.clear();
+                    view.current_match = None;
+                } else if search_prev {
+                    if let Some(idx) = prev_match_index(view.current_match, view.global_matches.len()) {
+                        view.current_match = Some(idx);
+                        let (page_index, _) = view.global_matches[idx];
+                        view.scroll_to_page = Some(page_index);
+                    }
+                } else {
+                    let has_results = !view.global_matches.is_empty();
+                    if should_start_search(view.active_query.as_deref(), &input, has_results) {
+                        view.search_id_counter += 1;
+                        let search_id = view.search_id_counter;
+                        view.active_query = Some(input.clone());
+                        view.search_status = SearchStatus::Running;
+                        view.search_total = 0;
+                        view.search_truncated = false;
+                        view.matches_by_page.clear();
+                        view.global_matches.clear();
+                        view.current_match = None;
+                        let _ = view.worker.cmd_tx.send(Command::SearchStart {
+                            search_id,
+                            query: input,
+                        });
+                    } else if let Some(idx) = next_match_index(view.current_match, view.global_matches.len()) {
+                        view.current_match = Some(idx);
+                        let (page_index, _) = view.global_matches[idx];
+                        view.scroll_to_page = Some(page_index);
+                    }
+                }
             }
         }
 
