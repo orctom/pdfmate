@@ -1,0 +1,178 @@
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::thread;
+
+use crossbeam_channel::{unbounded, Receiver, Sender};
+
+use crate::engine::doc::PdfDoc;
+use crate::task::protocol::{Command, WorkerEvent};
+
+pub struct WorkerHandle {
+    pub cmd_tx: Sender<Command>,
+    pub event_rx: Receiver<WorkerEvent>,
+    pub join: Option<thread::JoinHandle<()>>,
+}
+
+pub fn spawn_worker() -> WorkerHandle {
+    let (cmd_tx, cmd_rx) = unbounded::<Command>();
+    let (event_tx, event_rx) = unbounded::<WorkerEvent>();
+
+    let join = thread::Builder::new()
+        .name("pdfmate-worker".to_string())
+        .spawn(move || worker_loop(cmd_rx, event_tx))
+        .expect("failed to spawn worker thread");
+
+    WorkerHandle {
+        cmd_tx,
+        event_rx,
+        join: Some(join),
+    }
+}
+
+fn worker_loop(cmd_rx: Receiver<Command>, event_tx: Sender<WorkerEvent>) {
+    let mut doc: Option<PdfDoc> = None;
+
+    while let Ok(cmd) = cmd_rx.recv() {
+        let tx = event_tx.clone();
+        let result = catch_unwind(AssertUnwindSafe(|| handle_command(cmd, &mut doc, &tx)));
+
+        match result {
+            Ok(LoopControl::Continue) => {}
+            Ok(LoopControl::Stop) => break,
+            Err(_) => {
+                let _ = event_tx.send(WorkerEvent::Fatal("worker panicked".to_string()));
+                break;
+            }
+        }
+    }
+}
+
+enum LoopControl {
+    Continue,
+    Stop,
+}
+
+fn handle_command(
+    cmd: Command,
+    doc: &mut Option<PdfDoc>,
+    event_tx: &Sender<WorkerEvent>,
+) -> LoopControl {
+    match cmd {
+        Command::Open(path) => {
+            match PdfDoc::open(&path) {
+                Ok(opened) => {
+                    let page_count = opened.page_count();
+                    let mut page_sizes_pt = Vec::with_capacity(page_count);
+                    let mut ok = true;
+                    for i in 0..page_count {
+                        match opened.page_size_pt(i) {
+                            Ok(size) => page_sizes_pt.push(size),
+                            Err(e) => {
+                                let _ = event_tx.send(WorkerEvent::Fatal(format!(
+                                    "failed to read page size {i}: {e}"
+                                )));
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok {
+                        *doc = Some(opened);
+                        let _ = event_tx.send(WorkerEvent::Opened {
+                            page_count,
+                            page_sizes_pt,
+                        });
+                    }
+                }
+                Err(e) => {
+                    let _ = event_tx.send(WorkerEvent::Fatal(e.to_string()));
+                }
+            }
+            LoopControl::Continue
+        }
+        Command::Render {
+            key,
+            request_id,
+            pixels_per_point,
+        } => {
+            let Some(doc) = doc.as_ref() else {
+                let _ = event_tx.send(WorkerEvent::PageFailed {
+                    key,
+                    request_id,
+                    error: crate::engine::error::EngineError::RenderFailed {
+                        page: key.page_index,
+                        message: "no document open".to_string(),
+                    },
+                });
+                return LoopControl::Continue;
+            };
+
+            match doc.render_page(key.page_index, key.scale_bucket, pixels_per_point) {
+                Ok(page) => {
+                    let _ = event_tx.send(WorkerEvent::PageReady { page, request_id });
+                }
+                Err(error) => {
+                    let _ = event_tx.send(WorkerEvent::PageFailed {
+                        key,
+                        request_id,
+                        error,
+                    });
+                }
+            }
+            LoopControl::Continue
+        }
+        Command::Close => LoopControl::Stop,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::task::protocol::{Command, RenderKey};
+    use std::time::Duration;
+
+    #[test]
+    fn worker_opens_and_renders_page() {
+        let handle = spawn_worker();
+        handle
+            .cmd_tx
+            .send(Command::Open("tests/fixtures/small.pdf".into()))
+            .unwrap();
+
+        let msg = handle
+            .event_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        match msg {
+            WorkerEvent::Opened { page_count, .. } => assert!(page_count >= 1),
+            other => panic!("expected Opened, got {other:?}"),
+        }
+
+        handle
+            .cmd_tx
+            .send(Command::Render {
+                key: RenderKey {
+                    page_index: 0,
+                    scale_bucket: 100,
+                },
+                request_id: 1,
+                pixels_per_point: 1.0,
+            })
+            .unwrap();
+
+        let msg = handle
+            .event_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        match msg {
+            WorkerEvent::PageReady { page, request_id } => {
+                assert_eq!(request_id, 1);
+                assert!(page.width > 0);
+                assert!(page.height > 0);
+                assert_eq!(page.rgba.len(), (page.width * page.height * 4) as usize);
+            }
+            other => panic!("expected PageReady, got {other:?}"),
+        }
+
+        let _ = handle.cmd_tx.send(Command::Close);
+    }
+}
