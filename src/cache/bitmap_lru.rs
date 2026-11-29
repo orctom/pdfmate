@@ -157,4 +157,31 @@ mod tests {
         assert!(cache.get(&"c").is_some());
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
     }
+
+    #[test]
+    fn returns_evicted_entries_for_cleanup_and_allows_reinsert() {
+        #[derive(Debug)]
+        struct Tex(Arc<AtomicUsize>);
+        impl Drop for Tex {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut cache: BitmapLruCache<&str, Tex> = BitmapLruCache::new(4);
+        let evicted = cache.put("a", Tex(drops.clone()), 4);
+        assert!(evicted.is_empty());
+        let evicted = cache.put("b", Tex(drops.clone()), 4);
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(evicted[0].0, "a");
+        drop(evicted); // caller releases texture/entry
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+        let evicted = cache.put("a", Tex(drops.clone()), 4);
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(evicted[0].0, "b");
+        drop(evicted);
+        assert!(cache.get(&"a").is_some());
+    }
 }

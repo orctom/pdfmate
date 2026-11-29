@@ -275,6 +275,14 @@ mod tests {
         assert!(!is_current(2, 3));
         assert!(is_current(3, 3));
     }
+
+    #[test]
+    fn stale_render_result_is_ignored_when_request_id_changes() {
+        let current_request_id = 10;
+        assert!(!is_current(9, current_request_id));
+        assert!(!is_current(11, current_request_id));
+        assert!(is_current(10, current_request_id));
+    }
 }
 
 impl eframe::App for PdfMateApp {

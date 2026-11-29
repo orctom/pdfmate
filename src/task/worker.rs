@@ -175,4 +175,20 @@ mod tests {
 
         let _ = handle.cmd_tx.send(Command::Close);
     }
+
+    #[test]
+    fn worker_disconnects_when_command_channel_closed() {
+        let mut handle = spawn_worker();
+        drop(handle.cmd_tx);
+        if let Some(join) = handle.join.take() {
+            let _ = join.join();
+        }
+        match handle.event_rx.recv_timeout(Duration::from_secs(2)) {
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {}
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                panic!("expected disconnected, got timeout")
+            }
+            Ok(msg) => panic!("expected disconnected, got {msg:?}"),
+        }
+    }
 }
