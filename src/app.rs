@@ -124,6 +124,96 @@ fn selection_text(
     out
 }
 
+fn is_word_char(ch: &str) -> bool {
+    ch.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+fn select_word_at(
+    page: &crate::task::protocol::PageText,
+    pos: TextPos,
+) -> Option<(TextPos, TextPos)> {
+    let line = page.blocks.get(pos.block)?.lines.get(pos.line)?;
+    if line.chars.is_empty() {
+        return None;
+    }
+    let idx = pos.char.min(line.chars.len().saturating_sub(1));
+    if !is_word_char(&line.chars[idx].ch) {
+        return Some((
+            TextPos {
+                char: idx,
+                ..pos.clone()
+            },
+            TextPos {
+                char: idx + 1,
+                ..pos
+            },
+        ));
+    }
+    let mut start = idx;
+    let mut end = idx + 1;
+    while start > 0 && is_word_char(&line.chars[start - 1].ch) {
+        start -= 1;
+    }
+    while end < line.chars.len() && is_word_char(&line.chars[end].ch) {
+        end += 1;
+    }
+    Some((
+        TextPos {
+            char: start,
+            ..pos.clone()
+        },
+        TextPos { char: end, ..pos },
+    ))
+}
+
+fn select_line_at(
+    page: &crate::task::protocol::PageText,
+    pos: TextPos,
+) -> Option<(TextPos, TextPos)> {
+    let line = page.blocks.get(pos.block)?.lines.get(pos.line)?;
+    Some((
+        TextPos { char: 0, ..pos.clone() },
+        TextPos {
+            char: line.chars.len(),
+            ..pos
+        },
+    ))
+}
+
+fn hit_test_page_text(
+    page: &crate::task::protocol::PageText,
+    page_x: f32,
+    page_y: f32,
+) -> Option<TextPos> {
+    let mut best: Option<(f32, TextPos)> = None;
+    for (bi, block) in page.blocks.iter().enumerate() {
+        for (li, line) in block.lines.iter().enumerate() {
+            for (ci, ch) in line.chars.iter().enumerate() {
+                let (x0, y0, x1, y1) = ch.bbox;
+                let inside = page_x >= x0 && page_x <= x1 && page_y >= y0 && page_y <= y1;
+                let cx = (x0 + x1) * 0.5;
+                let cy = (y0 + y1) * 0.5;
+                let dx = page_x - cx;
+                let dy = page_y - cy;
+                let dist = dx * dx + dy * dy;
+                let pos = TextPos {
+                    page: page.page_index,
+                    block: bi,
+                    line: li,
+                    char: ci,
+                };
+                if inside {
+                    return Some(pos);
+                }
+                if best.as_ref().map(|(d, _)| dist < *d).unwrap_or(true) {
+                    best = Some((dist, pos));
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
 struct DocView {
     path: PathBuf,
     page_count: usize,
@@ -724,6 +814,41 @@ mod tests {
             char: 1,
         };
         assert_eq!(selection_text(&pages, start, end), "Hi\n!");
+    }
+
+    fn sample_page_text() -> PageText {
+        PageText {
+            page_index: 0,
+            bounds_pt: (0.0, 0.0, 200.0, 100.0),
+            blocks: vec![TextBlock {
+                bbox: (0.0, 0.0, 200.0, 20.0),
+                lines: vec![TextLine {
+                    bbox: (0.0, 0.0, 200.0, 20.0),
+                    chars: vec![
+                        TextChar { bbox: (0.0, 0.0, 10.0, 10.0), ch: "H".into() },
+                        TextChar { bbox: (10.0, 0.0, 20.0, 10.0), ch: "i".into() },
+                        TextChar { bbox: (20.0, 0.0, 30.0, 10.0), ch: " ".into() },
+                        TextChar { bbox: (30.0, 0.0, 40.0, 10.0), ch: "!".into() },
+                    ],
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn double_click_selects_word() {
+        let page = sample_page_text();
+        let (start, end) = select_word_at(&page, TextPos { page: 0, block: 0, line: 0, char: 1 }).unwrap();
+        assert_eq!(start.char, 0);
+        assert_eq!(end.char, 2);
+    }
+
+    #[test]
+    fn triple_click_selects_line() {
+        let page = sample_page_text();
+        let (start, end) = select_line_at(&page, TextPos { page: 0, block: 0, line: 0, char: 3 }).unwrap();
+        assert_eq!(start.char, 0);
+        assert_eq!(end.char, 4);
     }
 }
 
