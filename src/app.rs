@@ -365,8 +365,13 @@ impl PdfMateApp {
                                         view.search_total = view.global_matches.len();
                                         if view.current_match.is_none() {
                                             view.current_match = Some(0);
-                                            if let Some((p, _)) = view.global_matches.first().copied() {
-                                                view.scroll_to_page = Some(p);
+                                            if let Some((p, mi)) = view.global_matches.first().copied() {
+                                                if let Some(y) = match_scroll_y(&*view, p, mi) {
+                                                    view.pending_scroll_y = Some(y);
+                                                    view.scroll_to_page = None;
+                                                } else {
+                                                    view.scroll_to_page = Some(p);
+                                                }
                                             }
                                         }
                                     }
@@ -480,6 +485,36 @@ fn search_status_text(view: &DocView) -> String {
     }
 }
 
+fn map_search_rect_to_screen(
+    r: crate::task::protocol::SearchRect,
+    bounds: (f32, f32, f32, f32),
+    page_rect: egui::Rect,
+    zoom: f32,
+) -> egui::Rect {
+    let (bx0, by0, _, _) = bounds;
+    let x0 = page_rect.left() + (r.x0 - bx0) * zoom;
+    let y0 = page_rect.top() + (r.y0 - by0) * zoom;
+    let x1 = page_rect.left() + (r.x1 - bx0) * zoom;
+    let y1 = page_rect.top() + (r.y1 - by0) * zoom;
+    egui::Rect::from_min_max(
+        egui::pos2(x0.min(x1), y0.min(y1)),
+        egui::pos2(x0.max(x1), y0.max(y1)),
+    )
+}
+
+fn match_scroll_y(view: &DocView, page_index: usize, match_in_page: usize) -> Option<f32> {
+    let matches = view.matches_by_page.get(&page_index)?;
+    let r = matches.get(match_in_page)?;
+    let bounds = view.page_bounds_pt.get(page_index).copied()?;
+    let mut y = 0.0f32;
+    for i in 0..page_index {
+        let h = view.page_sizes_pt.get(i).map(|(_, h)| *h).unwrap_or(0.0);
+        y += h * view.zoom + PAGE_GAP_PT * view.zoom;
+    }
+    let target = y + (r.y0 - bounds.1) * view.zoom - 24.0;
+    Some(target.max(0.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -522,6 +557,18 @@ mod tests {
         assert!(should_start_search(Some("abc"), "abc", false));
         assert!(!should_start_search(Some("abc"), "abc", true));
         assert!(should_start_search(Some("abc"), "def", true));
+    }
+
+    #[test]
+    fn maps_search_rect_with_nonzero_bounds_origin() {
+        let rect = crate::task::protocol::SearchRect { x0: 110.0, y0: 20.0, x1: 130.0, y1: 40.0 };
+        let bounds = (100.0, 10.0, 200.0, 110.0);
+        let page_rect = egui::Rect::from_min_size(egui::pos2(50.0, 80.0), egui::vec2(200.0, 200.0));
+        let mapped = map_search_rect_to_screen(rect, bounds, page_rect, 2.0);
+        assert_eq!(mapped.min.x, 70.0);
+        assert_eq!(mapped.min.y, 100.0);
+        assert_eq!(mapped.max.x, 110.0);
+        assert_eq!(mapped.max.y, 140.0);
     }
 }
 
@@ -661,8 +708,13 @@ impl eframe::App for PdfMateApp {
                 } else if search_prev {
                     if let Some(idx) = prev_match_index(view.current_match, view.global_matches.len()) {
                         view.current_match = Some(idx);
-                        let (page_index, _) = view.global_matches[idx];
-                        view.scroll_to_page = Some(page_index);
+                        let (page_index, match_in_page) = view.global_matches[idx];
+                        if let Some(y) = match_scroll_y(&**view, page_index, match_in_page) {
+                            view.pending_scroll_y = Some(y);
+                            view.scroll_to_page = None;
+                        } else {
+                            view.scroll_to_page = Some(page_index);
+                        }
                     }
                 } else {
                     let has_results = !view.global_matches.is_empty();
@@ -682,8 +734,13 @@ impl eframe::App for PdfMateApp {
                         });
                     } else if let Some(idx) = next_match_index(view.current_match, view.global_matches.len()) {
                         view.current_match = Some(idx);
-                        let (page_index, _) = view.global_matches[idx];
-                        view.scroll_to_page = Some(page_index);
+                        let (page_index, match_in_page) = view.global_matches[idx];
+                        if let Some(y) = match_scroll_y(&**view, page_index, match_in_page) {
+                            view.pending_scroll_y = Some(y);
+                            view.scroll_to_page = None;
+                        } else {
+                            view.scroll_to_page = Some(page_index);
+                        }
                     }
                 }
             }
@@ -1001,6 +1058,28 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                         egui::FontId::proportional(16.0),
                         Color32::LIGHT_GRAY,
                     );
+                }
+
+                if let Some(matches) = view.matches_by_page.get(&page_index) {
+                    let current_on_page = view
+                        .current_match
+                        .and_then(|ci| view.global_matches.get(ci).copied())
+                        .filter(|(p, _)| *p == page_index)
+                        .map(|(_, i)| i);
+                    let bounds = view.page_bounds_pt.get(page_index).copied().unwrap_or((0.0, 0.0, page_w_pt, view.page_sizes_pt[page_index].1));
+                    for (i, r) in matches.iter().enumerate() {
+                        let rect = map_search_rect_to_screen(*r, bounds, page_rect, zoom);
+                        let is_current = current_on_page == Some(i);
+                        let fill = if is_current {
+                            Color32::from_rgba_unmultiplied(255, 140, 0, 110)
+                        } else {
+                            Color32::from_rgba_unmultiplied(255, 230, 0, 60)
+                        };
+                        ui.painter().rect_filled(rect, 0.0, fill);
+                        if is_current {
+                            ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_rgb(200, 100, 0)));
+                        }
+                    }
                 }
             }
         });
