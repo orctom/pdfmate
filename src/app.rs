@@ -53,6 +53,7 @@ struct DocView {
     cache: BitmapLruCache<RenderKey, CachedBitmap>,
     worker: WorkerHandle,
     current_page: usize,
+    toc: Vec<crate::engine::toc::TocNode>,
 }
 
 pub struct PdfMateApp {
@@ -116,6 +117,7 @@ impl PdfMateApp {
                                     page_count,
                                     page_sizes_pt,
                                     failed_pages,
+                                    toc,
                                 } => {
                                     if page_count == 0 || page_sizes_pt.is_empty() {
                                         local_state = Some(AppState::Error {
@@ -142,6 +144,7 @@ impl PdfMateApp {
                                         cache: BitmapLruCache::new(DEFAULT_CACHE_BYTES),
                                         worker: worker_opt.take().expect("worker present"),
                                         current_page: 0,
+                                        toc,
                                     };
                                     for page_index in failed_pages {
                                         view.failed.insert(RenderKey {

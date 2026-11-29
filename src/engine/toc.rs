@@ -6,6 +6,29 @@ pub struct TocNode {
     pub children: Vec<TocNode>,
 }
 
+pub fn from_mupdf_outline(nodes: &[mupdf::Outline], next_id: &mut u32) -> Vec<TocNode> {
+    nodes
+        .iter()
+        .map(|n| {
+            let id = *next_id;
+            *next_id += 1;
+            let title = if n.title.trim().is_empty() {
+                "Untitled".to_string()
+            } else {
+                n.title.clone()
+            };
+            let page_index = n.page.map(|p| p as usize);
+            let children = from_mupdf_outline(&n.down, next_id);
+            TocNode {
+                id,
+                title,
+                page_index,
+                children,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

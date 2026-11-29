@@ -76,11 +76,13 @@ fn handle_command(
                             }
                         }
                     }
+                    let toc = opened.toc();
                     *doc = Some(opened);
                     let _ = event_tx.send(WorkerEvent::Opened {
                         page_count,
                         page_sizes_pt,
                         failed_pages,
+                        toc,
                     });
                 }
                 Err(e) => {
@@ -143,7 +145,10 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .unwrap();
         match msg {
-            WorkerEvent::Opened { page_count, .. } => assert!(page_count >= 1),
+            WorkerEvent::Opened { page_count, toc, .. } => {
+                assert!(page_count >= 1);
+                assert!(toc.is_empty());
+            }
             other => panic!("expected Opened, got {other:?}"),
         }
 

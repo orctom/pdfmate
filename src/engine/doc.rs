@@ -52,6 +52,19 @@ impl PdfDoc {
         Ok((width, height))
     }
 
+    pub fn toc(&self) -> Vec<crate::engine::toc::TocNode> {
+        match self.doc.outlines() {
+            Ok(outlines) => {
+                let mut next_id = 1u32;
+                crate::engine::toc::from_mupdf_outline(&outlines, &mut next_id)
+            }
+            Err(e) => {
+                log::warn!("failed to read outline: {e}");
+                vec![]
+            }
+        }
+    }
+
     pub fn render_page(
         &self,
         index: usize,
