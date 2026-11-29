@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
 
@@ -10,6 +10,7 @@ use crate::task::worker::{spawn_worker, WorkerHandle};
 use crate::ui::scroll::{page_y_offsets, total_height};
 use crate::ui::toolbar::show_toolbar;
 use crate::ui::viewport::visible_page_range;
+use crate::state::{clamp_reading_state, default_state_path, load_state, normalize_path_key, save_state, AppStateData, ReadingState};
 
 const PAGE_GAP_PT: f32 = 12.0;
 const PREFETCH_PAGES: usize = 2;
@@ -57,10 +58,16 @@ struct DocView {
     toc_visible: bool,
     toc_expanded: HashSet<u32>,
     scroll_to_page: Option<usize>,
+    pending_scroll_y: Option<f32>,
+    last_scroll_y: f32,
 }
 
 pub struct PdfMateApp {
     state: AppState,
+    app_state: AppStateData,
+    state_path: Option<PathBuf>,
+    pending_restore: Option<ReadingState>,
+    status_message: Option<String>,
 }
 
 impl Default for PdfMateApp {
@@ -71,18 +78,58 @@ impl Default for PdfMateApp {
 
 impl PdfMateApp {
     pub fn new() -> Self {
+        let state_path = default_state_path();
+        let app_state = state_path
+            .as_ref()
+            .map(|p| load_state(p))
+            .unwrap_or_default();
         Self {
             state: AppState::Empty,
+            app_state,
+            state_path,
+            pending_restore: None,
+            status_message: None,
+        }
+    }
+
+    fn now_unix_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64
+    }
+
+    fn persist_app_state(&self) {
+        if let Some(path) = &self.state_path {
+            if let Err(e) = save_state(path, &self.app_state) {
+                log::warn!("failed to save app state {}: {e}", path.display());
+            }
+        }
+    }
+
+    fn save_current_reading_state(&mut self) {
+        if let AppState::Ready(view) = &self.state {
+            let path_key = normalize_path_key(&view.path);
+            let rs = ReadingState {
+                page_index: view.current_page,
+                scroll_y: view.last_scroll_y,
+                zoom: view.zoom,
+            };
+            self.app_state.set_reading_state(path_key, rs);
         }
     }
 
     fn open_pdf(&mut self, path: PathBuf) {
+        self.save_current_reading_state();
         self.close_current_doc();
+        let path_key = normalize_path_key(&path);
+        self.pending_restore = self.app_state.reading_state(&path_key);
         let worker = spawn_worker();
         if let Err(e) = worker.cmd_tx.send(Command::Open(path.clone())) {
             self.state = AppState::Error {
                 message: format!("failed to send open command: {e}"),
             };
+            self.persist_app_state();
             return;
         }
         self.state = AppState::Opening { path, worker };
@@ -155,7 +202,35 @@ impl PdfMateApp {
                                         toc_visible: true,
                                         toc_expanded,
                                         scroll_to_page: None,
+                                        pending_scroll_y: None,
+                                        last_scroll_y: 0.0,
                                     };
+                                    let path_key = normalize_path_key(&view.path);
+                                    self.app_state
+                                        .record_recent(path_key.clone(), Self::now_unix_ms());
+                                    if let Some(restore) = self.pending_restore.take() {
+                                        let clamped = clamp_reading_state(
+                                            restore,
+                                            page_count,
+                                            MIN_ZOOM,
+                                            MAX_ZOOM,
+                                        );
+                                        view.zoom = clamped.zoom;
+                                        view.render_zoom_bucket = scale_bucket_for_zoom(clamped.zoom);
+                                        view.current_page = clamped.page_index;
+                                        view.last_scroll_y = clamped.scroll_y;
+                                        view.scroll_to_page = Some(clamped.page_index);
+                                        view.pending_scroll_y = Some(clamped.scroll_y);
+                                    }
+                                    self.app_state.set_reading_state(
+                                        path_key,
+                                        ReadingState {
+                                            page_index: view.current_page,
+                                            scroll_y: view.last_scroll_y,
+                                            zoom: view.zoom,
+                                        },
+                                    );
+                                    self.persist_app_state();
                                     for page_index in failed_pages {
                                         view.failed.insert(RenderKey {
                                             page_index,
@@ -299,6 +374,11 @@ mod tests {
 }
 
 impl eframe::App for PdfMateApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_current_reading_state();
+        self.persist_app_state();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Poll events
         self.poll_worker(ctx);
@@ -315,6 +395,9 @@ impl eframe::App for PdfMateApp {
         let mut fit_width = false;
         let mut retry_failed = false;
         let mut toggle_toc = false;
+        let mut open_recent: Option<String> = None;
+        let mut clear_recent = false;
+        let mut remove_missing_recent = false;
         let mut zoom = 1.0;
         let mut page_info = None;
         let mut has_failed = false;
@@ -324,21 +407,58 @@ impl eframe::App for PdfMateApp {
             page_info = Some((view.current_page + 1, view.page_count));
             has_failed = !view.failed.is_empty();
         }
+        let recent_files: Vec<String> = self
+            .app_state
+            .recent_files
+            .iter()
+            .map(|f| f.path.clone())
+            .collect();
 
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
-            let action = show_toolbar(ui, page_info, zoom, has_failed);
+            let action = show_toolbar(ui, page_info, zoom, has_failed, &recent_files);
             open_clicked = action.open;
             zoom_in = action.zoom_in;
             zoom_out = action.zoom_out;
             fit_width = action.fit_width;
             retry_failed = action.retry_failed;
             toggle_toc = action.toggle_toc;
+            open_recent = action.open_recent;
+            clear_recent = action.clear_recent;
+            remove_missing_recent = action.remove_missing_recent;
+            if let Some(msg) = &self.status_message {
+                ui.colored_label(Color32::YELLOW, msg);
+            }
         });
 
         if open_clicked {
             if let Some(path) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_file() {
+                self.status_message = None;
                 self.open_pdf(path);
             }
+        }
+
+        if let Some(recent_path) = open_recent {
+            let p = PathBuf::from(&recent_path);
+            if p.exists() {
+                self.status_message = None;
+                self.open_pdf(p);
+            } else {
+                self.app_state.remove_recent(&recent_path);
+                self.persist_app_state();
+                self.status_message = Some(format!("Recent file missing: {}", recent_path));
+            }
+        }
+
+        if clear_recent {
+            self.app_state.clear_recent();
+            self.persist_app_state();
+        }
+
+        if remove_missing_recent {
+            self.app_state
+                .recent_files
+                .retain(|f| std::path::Path::new(&f.path).exists());
+            self.persist_app_state();
         }
 
         if retry_failed {
@@ -517,7 +637,14 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                 Vec2::new(ui.available_width(), total_h.max(1.0)),
                 Sense::hover(),
             );
-            if let Some(target_page) = view.scroll_to_page.take() {
+            if let Some(y) = view.pending_scroll_y.take() {
+                let target_rect = Rect::from_min_size(
+                    Pos2::new(rect.left(), rect.top() + y.max(0.0)),
+                    Vec2::new(rect.width(), 1.0),
+                );
+                ui.scroll_to_rect(target_rect, Some(egui::Align::TOP));
+                view.scroll_to_page = None;
+            } else if let Some(target_page) = view.scroll_to_page.take() {
                 if target_page < tops.len() {
                     let top = tops[target_page];
                     let h = page_heights_screen[target_page];
@@ -530,6 +657,7 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
             }
             let scroll_offset = ui.clip_rect().top() - rect.top();
             let viewport_h = ui.clip_rect().height();
+            view.last_scroll_y = scroll_offset.max(0.0);
 
             let Some(range) = visible_page_range(
                 &tops,

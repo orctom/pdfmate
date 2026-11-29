@@ -117,6 +117,18 @@ pub fn clamp_reading_state(
     state
 }
 
+pub fn normalize_path_key(path: &Path) -> String {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(path)
+    };
+    match abs.canonicalize() {
+        Ok(p) => p.to_string_lossy().to_string(),
+        Err(_) => abs.to_string_lossy().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +196,11 @@ mod tests {
         assert_eq!(clamped.page_index, 2);
         assert_eq!(clamped.scroll_y, 0.0);
         assert_eq!(clamped.zoom, 5.0);
+    }
+
+    #[test]
+    fn normalize_path_key_returns_string() {
+        let key = normalize_path_key(Path::new("/tmp/does-not-exist.pdf"));
+        assert!(key.ends_with("does-not-exist.pdf"));
     }
 }
