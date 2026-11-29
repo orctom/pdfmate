@@ -254,7 +254,7 @@ fn selected_text_for_view(view: &DocView) -> Option<String> {
 
 fn print_status_message(result: Result<(), crate::print::PrintError>) -> Option<String> {
     match result {
-        Ok(()) => Some("Print dialog opened".to_string()),
+        Ok(()) => Some("Print request sent".to_string()),
         Err(crate::print::PrintError::Cancelled) => None,
         Err(e) => Some(e.user_message()),
     }
@@ -344,6 +344,7 @@ pub struct PdfMateApp {
     state_path: Option<PathBuf>,
     pending_restore: Option<ReadingState>,
     status_message: Option<String>,
+    print_result_rx: Option<crossbeam_channel::Receiver<Result<(), crate::print::PrintError>>>,
 }
 
 impl Default for PdfMateApp {
@@ -365,6 +366,7 @@ impl PdfMateApp {
             state_path,
             pending_restore: None,
             status_message: None,
+            print_result_rx: None,
         }
     }
 
@@ -1044,6 +1046,12 @@ mod tests {
         let msg = print_status_message(Err(crate::print::PrintError::DialogFailed("boom".into())));
         assert!(msg.unwrap().contains("boom"));
     }
+
+    #[test]
+    fn print_ok_reports_request_sent() {
+        let msg = print_status_message(Ok(()));
+        assert_eq!(msg.as_deref(), Some("Print request sent"));
+    }
 }
 
 impl eframe::App for PdfMateApp {
@@ -1055,6 +1063,22 @@ impl eframe::App for PdfMateApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Poll events
         self.poll_worker(ctx);
+        if let Some(rx) = &self.print_result_rx {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.status_message = print_status_message(result);
+                    self.print_result_rx = None;
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => {
+                    ctx.request_repaint();
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    self.status_message =
+                        Some("Print failed: background worker disconnected".to_string());
+                    self.print_result_rx = None;
+                }
+            }
+        }
 
         // Handle opening transition separately
         if let AppState::Opening { .. } = &self.state {
@@ -1186,13 +1210,28 @@ impl eframe::App for PdfMateApp {
         }
 
         if print_clicked {
-            if let AppState::Ready(view) = &self.state {
+            if self.print_result_rx.is_some() {
+                self.status_message = Some("Print already in progress".to_string());
+            } else if let AppState::Ready(view) = &self.state {
                 let req = crate::print::PrintRequest {
                     path: view.path.clone(),
                     current_page: view.current_page,
                     page_count: view.page_count,
                 };
-                self.status_message = print_status_message(crate::print::print_document(&req));
+                #[cfg(target_os = "linux")]
+                {
+                    let (tx, rx) = crossbeam_channel::bounded(1);
+                    self.print_result_rx = Some(rx);
+                    self.status_message = Some("Printing...".to_string());
+                    std::thread::spawn(move || {
+                        let result = crate::print::print_document(&req);
+                        let _ = tx.send(result);
+                    });
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    self.status_message = print_status_message(crate::print::print_document(&req));
+                }
             }
         }
 

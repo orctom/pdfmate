@@ -27,27 +27,33 @@ pub fn print_document(req: &PrintRequest) -> Result<(), PrintError> {
 fn print_document_impl(req: &PrintRequest) -> Result<(), PrintError> {
     use std::mem::size_of;
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{HANDLE, HGLOBAL};
     use windows::Win32::Graphics::Gdi::{
-        CreateDCW, DeleteDC, EndDoc, EndPage, GetDeviceCaps, StartDocW, StartPage, StretchDIBits,
-        BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HORZRES, LOGPIXELSX, LOGPIXELSY,
-        SRCCOPY, VERTRES,
+        DeleteDC, EndDoc, EndPage, GetDeviceCaps, StartDocW, StartPage, StretchDIBits, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HORZRES, LOGPIXELSX, LOGPIXELSY, SRCCOPY,
+        VERTRES,
     };
-    use windows::Win32::Graphics::Printing::{DOCINFOW, PRINTER_INFO_2W};
+    use windows::Win32::Graphics::Printing::DOCINFOW;
     use windows::Win32::UI::Controls::Dialogs::{
-        PrintDlgExW, PD_RETURNDC, PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGEXW,
+        PrintDlgExW, PD_ALLPAGES, PD_CURRENTPAGE, PD_PAGENUMS, PD_RETURNDC,
+        PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGEXW,
     };
 
     unsafe {
+        let mut page_range = windows::Win32::UI::Controls::Dialogs::PRINTPAGERANGE {
+            nFromPage: 1,
+            nToPage: req.page_count.max(1) as u32,
+        };
         let mut pd: PRINTDLGEXW = std::mem::zeroed();
         pd.lStructSize = size_of::<PRINTDLGEXW>() as u32;
-        pd.Flags = PD_RETURNDC | PD_USEDEVMODECOPIESANDCOLLATE;
+        pd.Flags = PD_RETURNDC | PD_USEDEVMODECOPIESANDCOLLATE | PD_ALLPAGES;
         pd.nCopies = 1;
-        pd.nStartPage = 1;
-        pd.nEndPage = req.page_count.max(1) as u32;
         pd.nMinPage = 1;
         pd.nMaxPage = req.page_count.max(1) as u32;
-        pd.nPageRanges = 0;
+        pd.nPageRanges = 1;
+        pd.nMaxPageRanges = 1;
+        pd.lpPageRanges = &mut page_range;
+        pd.nStartPage = 1;
+        pd.nEndPage = req.page_count.max(1) as u32;
 
         let hr = PrintDlgExW(&mut pd);
         if hr.is_err() {
@@ -86,61 +92,90 @@ fn print_document_impl(req: &PrintRequest) -> Result<(), PrintError> {
                 .map_err(|e| PrintError::DialogFailed(format!("page count failed: {e}")))?
                 as usize;
 
-            for page_index in 0..page_count {
-                if StartPage(hdc) <= 0 {
-                    return Err(PrintError::DialogFailed("StartPage failed".to_string()));
-                }
-
-                let page = doc
-                    .load_page(page_index as i32)
-                    .map_err(|e| PrintError::DialogFailed(format!("load page failed: {e}")))?;
-                let zoom_x = dpi_x / 72.0;
-                let zoom_y = dpi_y / 72.0;
-                let matrix = mupdf::Matrix::new_scale(zoom_x, zoom_y);
-                let pixmap = page
-                    .to_pixmap(&matrix, &mupdf::Colorspace::device_rgb(), false, true)
-                    .map_err(|e| PrintError::DialogFailed(format!("render failed: {e}")))?;
-                let width = pixmap.width() as i32;
-                let height = pixmap.height() as i32;
-                let samples = pixmap.samples();
-                let mut bgra = Vec::with_capacity((width * height * 4) as usize);
-                for px in samples.chunks(3) {
-                    if px.len() == 3 {
-                        bgra.extend_from_slice(&[px[2], px[1], px[0], 255]);
+            let mut pages: Vec<usize> = Vec::new();
+            if (pd.Flags & PD_PAGENUMS) == PD_PAGENUMS
+                && pd.nPageRanges > 0
+                && !pd.lpPageRanges.is_null()
+            {
+                let ranges = std::slice::from_raw_parts(pd.lpPageRanges, pd.nPageRanges as usize);
+                for r in ranges {
+                    let start = r.nFromPage.saturating_sub(1) as usize;
+                    let end = (r.nToPage as usize).min(page_count);
+                    for p in start..end {
+                        if p < page_count {
+                            pages.push(p);
+                        }
                     }
                 }
-
-                let mut bmi: BITMAPINFO = std::mem::zeroed();
-                bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-                bmi.bmiHeader.biWidth = width;
-                bmi.bmiHeader.biHeight = -height;
-                bmi.bmiHeader.biPlanes = 1;
-                bmi.bmiHeader.biBitCount = 32;
-                bmi.bmiHeader.biCompression = BI_RGB.0;
-
-                let (dx, dy, dw, dh) = fit_rect(width, height, page_w, page_h);
-                let drawn = StretchDIBits(
-                    hdc,
-                    dx,
-                    dy,
-                    dw,
-                    dh,
-                    0,
-                    0,
-                    width,
-                    height,
-                    Some(bgra.as_ptr() as *const _),
-                    &bmi,
-                    DIB_RGB_COLORS,
-                    SRCCOPY,
-                );
-                if drawn == 0 {
-                    let _ = EndPage(hdc);
-                    return Err(PrintError::DialogFailed("StretchDIBits failed".to_string()));
+            } else if (pd.Flags & PD_CURRENTPAGE) == PD_CURRENTPAGE {
+                if req.current_page < page_count {
+                    pages.push(req.current_page);
                 }
+            } else {
+                pages.extend(0..page_count);
+            }
+            if pages.is_empty() {
+                pages.extend(0..page_count);
+            }
 
-                if EndPage(hdc) <= 0 {
-                    return Err(PrintError::DialogFailed("EndPage failed".to_string()));
+            let copies = (pd.nCopies as usize).max(1);
+            for _copy in 0..copies {
+                for &page_index in &pages {
+                    if StartPage(hdc) <= 0 {
+                        return Err(PrintError::DialogFailed("StartPage failed".to_string()));
+                    }
+
+                    let page = doc
+                        .load_page(page_index as i32)
+                        .map_err(|e| PrintError::DialogFailed(format!("load page failed: {e}")))?;
+                    let zoom_x = dpi_x / 72.0;
+                    let zoom_y = dpi_y / 72.0;
+                    let matrix = mupdf::Matrix::new_scale(zoom_x, zoom_y);
+                    let pixmap = page
+                        .to_pixmap(&matrix, &mupdf::Colorspace::device_rgb(), false, true)
+                        .map_err(|e| PrintError::DialogFailed(format!("render failed: {e}")))?;
+                    let width = pixmap.width() as i32;
+                    let height = pixmap.height() as i32;
+                    let samples = pixmap.samples();
+                    let mut bgra = Vec::with_capacity((width * height * 4) as usize);
+                    for px in samples.chunks(3) {
+                        if px.len() == 3 {
+                            bgra.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                        }
+                    }
+
+                    let mut bmi: BITMAPINFO = std::mem::zeroed();
+                    bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+                    bmi.bmiHeader.biWidth = width;
+                    bmi.bmiHeader.biHeight = -height;
+                    bmi.bmiHeader.biPlanes = 1;
+                    bmi.bmiHeader.biBitCount = 32;
+                    bmi.bmiHeader.biCompression = BI_RGB.0;
+
+                    let (dx, dy, dw, dh) = fit_rect(width, height, page_w, page_h);
+                    let drawn = StretchDIBits(
+                        hdc,
+                        dx,
+                        dy,
+                        dw,
+                        dh,
+                        0,
+                        0,
+                        width,
+                        height,
+                        Some(bgra.as_ptr() as *const _),
+                        &bmi,
+                        DIB_RGB_COLORS,
+                        SRCCOPY,
+                    );
+                    if drawn == 0 {
+                        let _ = EndPage(hdc);
+                        return Err(PrintError::DialogFailed("StretchDIBits failed".to_string()));
+                    }
+
+                    if EndPage(hdc) <= 0 {
+                        return Err(PrintError::DialogFailed("EndPage failed".to_string()));
+                    }
                 }
             }
 
