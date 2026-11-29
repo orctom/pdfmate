@@ -3,6 +3,7 @@ use std::path::Path;
 use mupdf::{Colorspace, Matrix};
 
 use crate::engine::{error::EngineError, render::RenderedPage};
+use crate::task::protocol::SearchRect;
 use crate::util::clamp::{clamp_render_size, ClampError};
 
 const MAX_RENDER_PIXELS: u64 = 4096 * 4096;
@@ -124,6 +125,51 @@ impl PdfDoc {
             rgba,
         })
     }
+
+    pub fn search_page(&self, index: usize, needle: &str, hit_max: u32) -> Result<Vec<SearchRect>, EngineError> {
+        if index >= self.page_count {
+            return Err(EngineError::PageOutOfRange {
+                page: index,
+                count: self.page_count,
+            });
+        }
+        if needle.is_empty() || hit_max == 0 {
+            return Ok(vec![]);
+        }
+        let page = self.doc.load_page(index as i32).map_err(|e| EngineError::PageLoadFailed {
+            page: index,
+            message: e.to_string(),
+        })?;
+        let quads = page.search(needle, hit_max).map_err(|e| EngineError::RenderFailed {
+            page: index,
+            message: format!("search failed: {e}"),
+        })?;
+        let mut out = Vec::with_capacity(quads.len());
+        for q in quads {
+            let r = quad_to_search_rect(q.ul.x, q.ul.y, q.ur.x, q.ur.y, q.ll.x, q.ll.y, q.lr.x, q.lr.y);
+            if r.x1 > r.x0 && r.y1 > r.y0 {
+                out.push(r);
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn quad_to_search_rect(
+    ulx: f32,
+    uly: f32,
+    urx: f32,
+    ury: f32,
+    llx: f32,
+    lly: f32,
+    lrx: f32,
+    lry: f32,
+) -> SearchRect {
+    let x0 = ulx.min(urx).min(llx).min(lrx);
+    let x1 = ulx.max(urx).max(llx).max(lrx);
+    let y0 = uly.min(ury).min(lly).min(lry);
+    let y1 = uly.max(ury).max(lly).max(lry);
+    SearchRect { x0, y0, x1, y1 }
 }
 
 fn pixmap_to_rgba(pixmap: &mupdf::Pixmap) -> Vec<u8> {
@@ -163,4 +209,18 @@ fn pixmap_to_rgba(pixmap: &mupdf::Pixmap) -> Vec<u8> {
         }
     }
     rgba
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quad_to_search_rect;
+
+    #[test]
+    fn quad_to_search_rect_normalizes_min_max() {
+        let rect = quad_to_search_rect(10.0, 20.0, 30.0, 20.0, 10.0, 40.0, 30.0, 40.0);
+        assert_eq!(rect.x0, 10.0);
+        assert_eq!(rect.y0, 20.0);
+        assert_eq!(rect.x1, 30.0);
+        assert_eq!(rect.y1, 40.0);
+    }
 }
