@@ -67,6 +67,56 @@ pub fn save_state(path: &Path, state: &AppStateData) -> std::io::Result<()> {
     Ok(())
 }
 
+impl AppStateData {
+    pub fn record_recent(&mut self, path: String, now_ms: u64) {
+        self.recent_files.retain(|f| f.path != path);
+        self.recent_files.insert(
+            0,
+            RecentFile {
+                path,
+                opened_at_unix_ms: now_ms,
+            },
+        );
+        if self.recent_files.len() > 10 {
+            self.recent_files.truncate(10);
+        }
+    }
+
+    pub fn remove_recent(&mut self, path: &str) {
+        self.recent_files.retain(|f| f.path != path);
+    }
+
+    pub fn clear_recent(&mut self) {
+        self.recent_files.clear();
+    }
+
+    pub fn set_reading_state(&mut self, path: String, state: ReadingState) {
+        self.reading_states.insert(path, state);
+    }
+
+    pub fn reading_state(&self, path: &str) -> Option<ReadingState> {
+        self.reading_states.get(path).cloned()
+    }
+}
+
+pub fn clamp_reading_state(
+    mut state: ReadingState,
+    page_count: usize,
+    min_zoom: f32,
+    max_zoom: f32,
+) -> ReadingState {
+    if page_count == 0 {
+        state.page_index = 0;
+    } else if state.page_index >= page_count {
+        state.page_index = page_count - 1;
+    }
+    if state.scroll_y < 0.0 {
+        state.scroll_y = 0.0;
+    }
+    state.zoom = state.zoom.clamp(min_zoom, max_zoom);
+    state
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,5 +160,29 @@ mod tests {
         let loaded = load_state(&path);
         assert!(loaded.recent_files.is_empty());
         assert!(loaded.reading_states.is_empty());
+    }
+
+    #[test]
+    fn recent_list_dedupes_and_caps_at_10() {
+        let mut state = AppStateData::default();
+        for i in 0..12 {
+            state.record_recent(format!("/tmp/{i}.pdf"), i as u64);
+        }
+        state.record_recent("/tmp/5.pdf".into(), 99);
+        assert_eq!(state.recent_files.len(), 10);
+        assert_eq!(state.recent_files[0].path, "/tmp/5.pdf");
+    }
+
+    #[test]
+    fn clamp_reading_state_bounds_values() {
+        let rs = ReadingState {
+            page_index: 99,
+            scroll_y: -5.0,
+            zoom: 10.0,
+        };
+        let clamped = clamp_reading_state(rs, 3, 0.25, 5.0);
+        assert_eq!(clamped.page_index, 2);
+        assert_eq!(clamped.scroll_y, 0.0);
+        assert_eq!(clamped.zoom, 5.0);
     }
 }
