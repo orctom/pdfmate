@@ -19,8 +19,8 @@ impl PdfDoc {
         let path_str = path
             .to_str()
             .ok_or_else(|| EngineError::OpenFailed("invalid utf-8 path".to_string()))?;
-        let doc = mupdf::Document::open(path_str)
-            .map_err(|e| EngineError::OpenFailed(e.to_string()))?;
+        let doc =
+            mupdf::Document::open(path_str).map_err(|e| EngineError::OpenFailed(e.to_string()))?;
         let page_count = doc
             .page_count()
             .map_err(|e| EngineError::OpenFailed(e.to_string()))? as usize;
@@ -43,10 +43,13 @@ impl PdfDoc {
                 count: self.page_count,
             });
         }
-        let page = self.doc.load_page(index as i32).map_err(|e| EngineError::PageLoadFailed {
-            page: index,
-            message: e.to_string(),
-        })?;
+        let page = self
+            .doc
+            .load_page(index as i32)
+            .map_err(|e| EngineError::PageLoadFailed {
+                page: index,
+                message: e.to_string(),
+            })?;
         let bounds = page.bounds().map_err(|e| EngineError::PageLoadFailed {
             page: index,
             message: e.to_string(),
@@ -80,12 +83,13 @@ impl PdfDoc {
             });
         }
 
-        let page = self.doc.load_page(index as i32).map_err(|e| {
-            EngineError::PageLoadFailed {
+        let page = self
+            .doc
+            .load_page(index as i32)
+            .map_err(|e| EngineError::PageLoadFailed {
                 page: index,
                 message: e.to_string(),
-            }
-        })?;
+            })?;
         let bounds = page.bounds().map_err(|e| EngineError::PageLoadFailed {
             page: index,
             message: e.to_string(),
@@ -97,21 +101,21 @@ impl PdfDoc {
         let width_px = (width_pt * scale).ceil().max(1.0) as u32;
         let height_px = (height_pt * scale).ceil().max(1.0) as u32;
 
-        clamp_render_size(width_px, height_px, MAX_RENDER_PIXELS).map_err(|ClampError::TooLarge| {
-            EngineError::RenderTooLarge {
+        clamp_render_size(width_px, height_px, MAX_RENDER_PIXELS).map_err(
+            |ClampError::TooLarge| EngineError::RenderTooLarge {
                 width: width_px,
                 height: height_px,
-            }
-        })?;
+            },
+        )?;
 
         let ctm = Matrix::new_scale(scale, scale);
         let cs = Colorspace::device_rgb();
-        let pixmap = page
-            .to_pixmap(&ctm, &cs, 0.0, true)
-            .map_err(|e| EngineError::RenderFailed {
-                page: index,
-                message: e.to_string(),
-            })?;
+        let pixmap =
+            page.to_pixmap(&ctm, &cs, 0.0, true)
+                .map_err(|e| EngineError::RenderFailed {
+                    page: index,
+                    message: e.to_string(),
+                })?;
 
         let rgba = pixmap_to_rgba(&pixmap);
         let width = pixmap.width();
@@ -126,7 +130,12 @@ impl PdfDoc {
         })
     }
 
-    pub fn search_page(&self, index: usize, needle: &str, hit_max: u32) -> Result<Vec<SearchRect>, EngineError> {
+    pub fn search_page(
+        &self,
+        index: usize,
+        needle: &str,
+        hit_max: u32,
+    ) -> Result<Vec<SearchRect>, EngineError> {
         if index >= self.page_count {
             return Err(EngineError::PageOutOfRange {
                 page: index,
@@ -136,17 +145,24 @@ impl PdfDoc {
         if needle.is_empty() || hit_max == 0 {
             return Ok(vec![]);
         }
-        let page = self.doc.load_page(index as i32).map_err(|e| EngineError::PageLoadFailed {
-            page: index,
-            message: e.to_string(),
-        })?;
-        let quads = page.search(needle, hit_max).map_err(|e| EngineError::RenderFailed {
-            page: index,
-            message: format!("search failed: {e}"),
-        })?;
+        let page = self
+            .doc
+            .load_page(index as i32)
+            .map_err(|e| EngineError::PageLoadFailed {
+                page: index,
+                message: e.to_string(),
+            })?;
+        let quads = page
+            .search(needle, hit_max)
+            .map_err(|e| EngineError::RenderFailed {
+                page: index,
+                message: format!("search failed: {e}"),
+            })?;
         let mut out = Vec::with_capacity(quads.len());
         for q in quads {
-            let r = quad_to_search_rect(q.ul.x, q.ul.y, q.ur.x, q.ur.y, q.ll.x, q.ll.y, q.lr.x, q.lr.y);
+            let r = quad_to_search_rect(
+                q.ul.x, q.ul.y, q.ur.x, q.ur.y, q.ll.x, q.ll.y, q.lr.x, q.lr.y,
+            );
             if r.x1 > r.x0 && r.y1 > r.y0 {
                 out.push(r);
             }
@@ -155,6 +171,7 @@ impl PdfDoc {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn quad_to_search_rect(
     ulx: f32,
     uly: f32,

@@ -102,8 +102,18 @@ mod tests {
     #[test]
     fn active_toc_id_ignores_non_jumpable_nodes() {
         let nodes = vec![
-            TocNode { id: 1, title: "NoPage".into(), page_index: None, children: vec![] },
-            TocNode { id: 2, title: "Page2".into(), page_index: Some(2), children: vec![] },
+            TocNode {
+                id: 1,
+                title: "NoPage".into(),
+                page_index: None,
+                children: vec![],
+            },
+            TocNode {
+                id: 2,
+                title: "Page2".into(),
+                page_index: Some(2),
+                children: vec![],
+            },
         ];
         assert_eq!(active_toc_id(&nodes, 1, 10), None);
         assert_eq!(active_toc_id(&nodes, 2, 10), Some(2));
@@ -111,7 +121,12 @@ mod tests {
 
     #[test]
     fn active_toc_id_ignores_out_of_range_page_index() {
-        let nodes = vec![TocNode { id: 1, title: "Bad".into(), page_index: Some(99), children: vec![] }];
+        let nodes = vec![TocNode {
+            id: 1,
+            title: "Bad".into(),
+            page_index: Some(99),
+            children: vec![],
+        }];
         assert_eq!(active_toc_id(&nodes, 99, 3), None);
     }
 }

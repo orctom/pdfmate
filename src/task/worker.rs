@@ -155,7 +155,10 @@ fn handle_command(
                     for i in 0..page_count {
                         match opened.page_bounds_pt(i) {
                             Ok(bounds) => {
-                                let size = ((bounds.2 - bounds.0).max(1.0), (bounds.3 - bounds.1).max(1.0));
+                                let size = (
+                                    (bounds.2 - bounds.0).max(1.0),
+                                    (bounds.3 - bounds.1).max(1.0),
+                                );
                                 fallback_size = size;
                                 fallback_bounds = bounds;
                                 page_sizes_pt.push(size);
@@ -282,7 +285,9 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .unwrap();
         match msg {
-            WorkerEvent::Opened { page_count, toc, .. } => {
+            WorkerEvent::Opened {
+                page_count, toc, ..
+            } => {
                 assert!(page_count >= 1);
                 assert!(toc.is_empty());
             }
@@ -343,11 +348,11 @@ mod tests {
             .unwrap();
         let mut got_bounds = None;
         for _ in 0..200 {
-            if let Ok(ev) = worker.event_rx.recv_timeout(Duration::from_millis(50)) {
-                if let WorkerEvent::Opened { page_bounds_pt, .. } = ev {
-                    got_bounds = Some(page_bounds_pt);
-                    break;
-                }
+            if let Ok(WorkerEvent::Opened { page_bounds_pt, .. }) =
+                worker.event_rx.recv_timeout(Duration::from_millis(50))
+            {
+                got_bounds = Some(page_bounds_pt);
+                break;
             }
         }
         let bounds = got_bounds.expect("opened bounds");
@@ -365,13 +370,18 @@ mod tests {
             .send(Command::Open("tests/fixtures/search_text.pdf".into()))
             .unwrap();
         for _ in 0..200 {
-            if let Ok(WorkerEvent::Opened { .. }) = worker.event_rx.recv_timeout(Duration::from_millis(50)) {
+            if let Ok(WorkerEvent::Opened { .. }) =
+                worker.event_rx.recv_timeout(Duration::from_millis(50))
+            {
                 break;
             }
         }
         worker
             .cmd_tx
-            .send(Command::SearchStart { search_id: 1, query: "Search".into() })
+            .send(Command::SearchStart {
+                search_id: 1,
+                query: "Search".into(),
+            })
             .unwrap();
         let mut started = false;
         let mut finished = false;
@@ -379,8 +389,12 @@ mod tests {
         for _ in 0..400 {
             if let Ok(ev) = worker.event_rx.recv_timeout(Duration::from_millis(50)) {
                 match ev {
-                    WorkerEvent::SearchStarted { search_id, .. } if search_id == 1 => started = true,
-                    WorkerEvent::SearchFinished { search_id, total_matches, .. } if search_id == 1 => {
+                    WorkerEvent::SearchStarted { search_id: 1, .. } => started = true,
+                    WorkerEvent::SearchFinished {
+                        search_id: 1,
+                        total_matches,
+                        ..
+                    } => {
                         finished = true;
                         total = total_matches;
                         break;
@@ -398,18 +412,42 @@ mod tests {
     #[test]
     fn worker_render_completes_while_search_running() {
         let worker = spawn_worker();
-        worker.cmd_tx.send(Command::Open("tests/fixtures/search_text.pdf".into())).unwrap();
+        worker
+            .cmd_tx
+            .send(Command::Open("tests/fixtures/search_text.pdf".into()))
+            .unwrap();
         for _ in 0..200 {
-            if let Ok(WorkerEvent::Opened { .. }) = worker.event_rx.recv_timeout(Duration::from_millis(50)) { break; }
+            if let Ok(WorkerEvent::Opened { .. }) =
+                worker.event_rx.recv_timeout(Duration::from_millis(50))
+            {
+                break;
+            }
         }
-        worker.cmd_tx.send(Command::SearchStart { search_id: 1, query: "e".into() }).unwrap();
-        worker.cmd_tx.send(Command::Render { key: RenderKey { page_index: 0, scale_bucket: 100 }, request_id: 99, pixels_per_point: 1.0 }).unwrap();
+        worker
+            .cmd_tx
+            .send(Command::SearchStart {
+                search_id: 1,
+                query: "e".into(),
+            })
+            .unwrap();
+        worker
+            .cmd_tx
+            .send(Command::Render {
+                key: RenderKey {
+                    page_index: 0,
+                    scale_bucket: 100,
+                },
+                request_id: 99,
+                pixels_per_point: 1.0,
+            })
+            .unwrap();
         let mut got_render = false;
         for _ in 0..400 {
-            if let Ok(ev) = worker.event_rx.recv_timeout(Duration::from_millis(50)) {
-                if let WorkerEvent::PageReady { request_id, .. } = ev {
-                    if request_id == 99 { got_render = true; break; }
-                }
+            if let Ok(WorkerEvent::PageReady { request_id: 99, .. }) =
+                worker.event_rx.recv_timeout(Duration::from_millis(50))
+            {
+                got_render = true;
+                break;
             }
         }
         assert!(got_render);

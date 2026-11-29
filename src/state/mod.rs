@@ -155,11 +155,7 @@ mod tests {
         let loaded = load_state(&path);
         assert_eq!(loaded.recent_files.len(), 1);
         assert_eq!(
-            loaded
-                .reading_states
-                .get("/tmp/a.pdf")
-                .unwrap()
-                .page_index,
+            loaded.reading_states.get("/tmp/a.pdf").unwrap().page_index,
             2
         );
     }
