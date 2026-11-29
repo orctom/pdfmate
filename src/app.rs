@@ -48,6 +48,82 @@ enum SearchStatus {
     Failed(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct TextPos {
+    page: usize,
+    block: usize,
+    line: usize,
+    char: usize,
+}
+
+#[derive(Debug, Clone)]
+struct SelectionState {
+    anchor: TextPos,
+    focus: TextPos,
+    selecting: bool,
+}
+
+fn ordered_text_pos(a: TextPos, b: TextPos) -> (TextPos, TextPos) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+fn selection_text(
+    pages: &HashMap<usize, crate::task::protocol::PageText>,
+    anchor: TextPos,
+    focus: TextPos,
+) -> String {
+    let (start, end) = ordered_text_pos(anchor, focus);
+    let mut out = String::new();
+    let mut page_indices: Vec<usize> = pages.keys().copied().collect();
+    page_indices.sort_unstable();
+    for page_index in page_indices {
+        if page_index < start.page || page_index > end.page {
+            continue;
+        }
+        let Some(page) = pages.get(&page_index) else {
+            continue;
+        };
+        for (bi, block) in page.blocks.iter().enumerate() {
+            for (li, line) in block.lines.iter().enumerate() {
+                let line_start = TextPos {
+                    page: page_index,
+                    block: bi,
+                    line: li,
+                    char: 0,
+                };
+                let line_end = TextPos {
+                    page: page_index,
+                    block: bi,
+                    line: li,
+                    char: line.chars.len(),
+                };
+                if line_end <= start || line_start > end {
+                    continue;
+                }
+                let s = if page_index == start.page && bi == start.block && li == start.line {
+                    start.char.min(line.chars.len())
+                } else {
+                    0
+                };
+                let e = if page_index == end.page && bi == end.block && li == end.line {
+                    end.char.min(line.chars.len())
+                } else {
+                    line.chars.len()
+                };
+                if s < e {
+                    if !out.is_empty() && !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    for ch in &line.chars[s..e] {
+                        out.push_str(&ch.ch);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 struct DocView {
     path: PathBuf,
     page_count: usize,
@@ -522,6 +598,7 @@ fn match_scroll_y(view: &DocView, page_index: usize, match_in_page: usize) -> Op
 #[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
+    use crate::task::protocol::{PageText, TextBlock, TextChar, TextLine};
 
     #[test]
     fn quantizes_zoom_to_bucket() {
@@ -578,6 +655,75 @@ mod tests {
         assert_eq!(mapped.min.y, 100.0);
         assert_eq!(mapped.max.x, 110.0);
         assert_eq!(mapped.max.y, 140.0);
+    }
+
+    #[test]
+    fn selection_range_orders_across_pages() {
+        let a = TextPos {
+            page: 2,
+            block: 0,
+            line: 0,
+            char: 1,
+        };
+        let b = TextPos {
+            page: 1,
+            block: 3,
+            line: 2,
+            char: 0,
+        };
+        let (start, end) = ordered_text_pos(a.clone(), b.clone());
+        assert_eq!(start, b);
+        assert_eq!(end, a);
+    }
+
+    #[test]
+    fn selection_text_joins_lines_with_newline() {
+        let mut pages = HashMap::new();
+        pages.insert(
+            0,
+            PageText {
+                page_index: 0,
+                bounds_pt: (0.0, 0.0, 100.0, 100.0),
+                blocks: vec![TextBlock {
+                    bbox: (0.0, 0.0, 100.0, 100.0),
+                    lines: vec![
+                        TextLine {
+                            bbox: (0.0, 0.0, 100.0, 20.0),
+                            chars: vec![
+                                TextChar {
+                                    bbox: (0.0, 0.0, 10.0, 10.0),
+                                    ch: "H".into(),
+                                },
+                                TextChar {
+                                    bbox: (10.0, 0.0, 20.0, 10.0),
+                                    ch: "i".into(),
+                                },
+                            ],
+                        },
+                        TextLine {
+                            bbox: (0.0, 20.0, 100.0, 40.0),
+                            chars: vec![TextChar {
+                                bbox: (0.0, 20.0, 10.0, 30.0),
+                                ch: "!".into(),
+                            }],
+                        },
+                    ],
+                }],
+            },
+        );
+        let start = TextPos {
+            page: 0,
+            block: 0,
+            line: 0,
+            char: 0,
+        };
+        let end = TextPos {
+            page: 0,
+            block: 0,
+            line: 1,
+            char: 1,
+        };
+        assert_eq!(selection_text(&pages, start, end), "Hi\n!");
     }
 }
 
