@@ -109,41 +109,58 @@ impl PdfMateApp {
                 let mut worker_opt = Some(worker);
                 let mut local_state: Option<AppState> = None;
                 if let Some(w) = worker_opt.as_mut() {
-                    while let Ok(event) = w.event_rx.try_recv() {
-                        match event {
-                            WorkerEvent::Opened {
-                                page_count,
-                                page_sizes_pt,
-                            } => {
-                                let page_heights_pt: Vec<f32> =
-                                    page_sizes_pt.iter().map(|(_, h)| *h).collect();
-                                let tops = page_y_offsets(&page_heights_pt, PAGE_GAP_PT);
-                                let total_h = total_height(&page_heights_pt, PAGE_GAP_PT);
-                                let view = DocView {
-                                    path: path.clone(),
+                    loop {
+                        match w.event_rx.try_recv() {
+                            Ok(event) => match event {
+                                WorkerEvent::Opened {
                                     page_count,
                                     page_sizes_pt,
-                                    page_tops_pt: tops,
-                                    total_height_pt: total_h,
-                                    zoom: 1.0,
-                                    pending_zoom: None,
-                                    render_zoom_bucket: 100,
-                                    request_id: 1,
-                                    inflight: HashSet::new(),
-                                    failed: HashSet::new(),
-                                    cache: BitmapLruCache::new(DEFAULT_CACHE_BYTES),
-                                    worker: worker_opt.take().expect("worker present"),
-                                    current_page: 0,
-                                };
-                                local_state = Some(AppState::Ready(Box::new(view)));
-                                ctx.request_repaint();
+                                } => {
+                                    if page_count == 0 || page_sizes_pt.is_empty() {
+                                        local_state = Some(AppState::Error {
+                                            message: "PDF has no pages".to_string(),
+                                        });
+                                        break;
+                                    }
+                                    let page_heights_pt: Vec<f32> =
+                                        page_sizes_pt.iter().map(|(_, h)| *h).collect();
+                                    let tops = page_y_offsets(&page_heights_pt, PAGE_GAP_PT);
+                                    let total_h = total_height(&page_heights_pt, PAGE_GAP_PT);
+                                    let view = DocView {
+                                        path: path.clone(),
+                                        page_count,
+                                        page_sizes_pt,
+                                        page_tops_pt: tops,
+                                        total_height_pt: total_h,
+                                        zoom: 1.0,
+                                        pending_zoom: None,
+                                        render_zoom_bucket: 100,
+                                        request_id: 1,
+                                        inflight: HashSet::new(),
+                                        failed: HashSet::new(),
+                                        cache: BitmapLruCache::new(DEFAULT_CACHE_BYTES),
+                                        worker: worker_opt.take().expect("worker present"),
+                                        current_page: 0,
+                                    };
+                                    local_state = Some(AppState::Ready(Box::new(view)));
+                                    ctx.request_repaint();
+                                    break;
+                                }
+                                WorkerEvent::Fatal(msg) => {
+                                    local_state = Some(AppState::Error { message: msg });
+                                    break;
+                                }
+                                WorkerEvent::PageReady { .. }
+                                | WorkerEvent::PageFailed { .. } => {}
+                            },
+                            Err(crossbeam_channel::TryRecvError::Empty) => break,
+                            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                                local_state = Some(AppState::Error {
+                                    message: "worker disconnected; please reopen the document"
+                                        .to_string(),
+                                });
                                 break;
                             }
-                            WorkerEvent::Fatal(msg) => {
-                                local_state = Some(AppState::Error { message: msg });
-                                break;
-                            }
-                            WorkerEvent::PageReady { .. } | WorkerEvent::PageFailed { .. } => {}
                         }
                     }
                 }
@@ -159,49 +176,58 @@ impl PdfMateApp {
             }
             AppState::Ready(mut view) => {
                 let mut fatal: Option<String> = None;
-                while let Ok(event) = view.worker.event_rx.try_recv() {
-                    match event {
-                        WorkerEvent::Opened { .. } => {}
-                        WorkerEvent::PageReady { page, request_id } => {
-                            view.inflight.remove(&RenderKey {
-                                page_index: page.page_index,
-                                scale_bucket: page.scale_bucket,
-                            });
-                            if !is_current(request_id, view.request_id) {
-                                continue;
-                            }
-                            let key = RenderKey {
-                                page_index: page.page_index,
-                                scale_bucket: page.scale_bucket,
-                            };
-                            view.failed.remove(&key);
-                            let bytes = page.rgba.len();
-                            let cached = CachedBitmap {
-                                rgba: page.rgba,
-                                width: page.width,
-                                height: page.height,
-                                texture: None,
-                            };
-                            let evicted = view.cache.put(key, cached, bytes);
-                            for (_, mut _ev) in evicted {
-                                _ev.texture = None;
-                            }
-                            ctx.request_repaint();
-                        }
-                        WorkerEvent::PageFailed {
-                            key,
-                            request_id,
-                            error,
-                        } => {
-                            view.inflight.remove(&key);
-                            if is_current(request_id, view.request_id) {
-                                view.failed.insert(key);
-                                log::warn!("page render failed: {error}");
+                loop {
+                    match view.worker.event_rx.try_recv() {
+                        Ok(event) => match event {
+                            WorkerEvent::Opened { .. } => {}
+                            WorkerEvent::PageReady { page, request_id } => {
+                                view.inflight.remove(&RenderKey {
+                                    page_index: page.page_index,
+                                    scale_bucket: page.scale_bucket,
+                                });
+                                if !is_current(request_id, view.request_id) {
+                                    continue;
+                                }
+                                let key = RenderKey {
+                                    page_index: page.page_index,
+                                    scale_bucket: page.scale_bucket,
+                                };
+                                view.failed.remove(&key);
+                                let bytes = page.rgba.len();
+                                let cached = CachedBitmap {
+                                    rgba: page.rgba,
+                                    width: page.width,
+                                    height: page.height,
+                                    texture: None,
+                                };
+                                let evicted = view.cache.put(key, cached, bytes);
+                                for (_, mut _ev) in evicted {
+                                    _ev.texture = None;
+                                }
                                 ctx.request_repaint();
                             }
-                        }
-                        WorkerEvent::Fatal(msg) => {
-                            fatal = Some(msg);
+                            WorkerEvent::PageFailed {
+                                key,
+                                request_id,
+                                error,
+                            } => {
+                                view.inflight.remove(&key);
+                                if is_current(request_id, view.request_id) {
+                                    view.failed.insert(key);
+                                    log::warn!("page render failed: {error}");
+                                    ctx.request_repaint();
+                                }
+                            }
+                            WorkerEvent::Fatal(msg) => {
+                                fatal = Some(msg);
+                                break;
+                            }
+                        },
+                        Err(crossbeam_channel::TryRecvError::Empty) => break,
+                        Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                            fatal = Some(
+                                "worker disconnected; please reopen the document".to_string(),
+                            );
                             break;
                         }
                     }
@@ -317,35 +343,37 @@ impl eframe::App for PdfMateApp {
         self.apply_pending_zoom();
 
         // Main panel
-        egui::CentralPanel::default().show(ctx, |ui| {
-            match &mut self.state {
-                AppState::Empty => {
-                    ui.centered_and_justified(|ui| {
-                        ui.label("Open a PDF to begin.");
-                    });
-                }
-                AppState::Opening { path, .. } => {
-                    ui.centered_and_justified(|ui| {
-                        ui.label(format!("Opening {}...", path.display()));
-                    });
-                }
-                AppState::Error { message } => {
-                    ui.centered_and_justified(|ui| {
-                        ui.colored_label(Color32::RED, format!("Error: {message}"));
-                    });
-                }
-                AppState::Ready(view) => {
-                    render_doc(ui, view);
-                }
+        let mut doc_fatal: Option<String> = None;
+        egui::CentralPanel::default().show(ctx, |ui| match &mut self.state {
+            AppState::Empty => {
+                ui.centered_and_justified(|ui| {
+                    ui.label("Open a PDF to begin.");
+                });
+            }
+            AppState::Opening { path, .. } => {
+                ui.centered_and_justified(|ui| {
+                    ui.label(format!("Opening {}...", path.display()));
+                });
+            }
+            AppState::Error { message } => {
+                ui.centered_and_justified(|ui| {
+                    ui.colored_label(Color32::RED, format!("Error: {message}"));
+                });
+            }
+            AppState::Ready(view) => {
+                doc_fatal = render_doc(ui, view);
             }
         });
+        if let Some(message) = doc_fatal {
+            self.state = AppState::Error { message };
+        }
 
         ctx.request_repaint_after(Duration::from_millis(16));
     }
 }
 
-fn render_doc(ui: &mut egui::Ui, view: &mut DocView) {
-
+fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
+    let mut fatal: Option<String> = None;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -359,11 +387,22 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) {
             let tops = page_y_offsets(&page_heights_screen, page_gap);
             let total_h = total_height(&page_heights_screen, page_gap);
 
-            let (rect, _response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), total_h.max(1.0)), Sense::hover());
+            let (rect, _response) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), total_h.max(1.0)),
+                Sense::hover(),
+            );
             let scroll_offset = ui.clip_rect().top() - rect.top();
             let viewport_h = ui.clip_rect().height();
 
-            let range = visible_page_range(&tops, &page_heights_screen, scroll_offset.max(0.0), viewport_h, PREFETCH_PAGES);
+            let Some(range) = visible_page_range(
+                &tops,
+                &page_heights_screen,
+                scroll_offset.max(0.0),
+                viewport_h,
+                PREFETCH_PAGES,
+            ) else {
+                return;
+            };
 
             let mut current_page = *range.start();
             let center_y = scroll_offset.max(0.0) + viewport_h / 2.0;
@@ -400,11 +439,20 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) {
                     continue;
                 }
                 view.inflight.insert(key);
-                let _ = view.worker.cmd_tx.send(Command::Render {
-                    key,
-                    request_id: view.request_id,
-                    pixels_per_point: ui.ctx().pixels_per_point(),
-                });
+                if view
+                    .worker
+                    .cmd_tx
+                    .send(Command::Render {
+                        key,
+                        request_id: view.request_id,
+                        pixels_per_point: ui.ctx().pixels_per_point(),
+                    })
+                    .is_err()
+                {
+                    view.inflight.remove(&key);
+                    fatal = Some("worker disconnected; please reopen the document".to_string());
+                    break;
+                }
             }
 
             // Draw visible pages
@@ -463,6 +511,7 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) {
                 }
             }
         });
+    fatal
 }
 
 impl PdfMateApp {
