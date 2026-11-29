@@ -235,22 +235,39 @@ fn evict_text_cache(
     }
 }
 
-fn update_click_count(
-    last: &mut Option<(egui::Pos2, Instant, u32)>,
-    pos: egui::Pos2,
-    now: Instant,
-) -> u32 {
-    let count = match last {
-        Some((last_pos, last_time, last_count))
-            if now.duration_since(*last_time) <= Duration::from_millis(500)
-                && last_pos.distance(pos) <= 5.0 =>
-        {
-            (*last_count % 3) + 1
+fn selected_text_for_view(view: &DocView) -> Option<String> {
+    let sel = view.selection.as_ref()?;
+    let text = selection_text(&view.text_cache, sel.anchor.clone(), sel.focus.clone());
+    if text.is_empty() { None } else { Some(text) }
+}
+
+fn merge_selection_rects(mut rects: Vec<egui::Rect>) -> Vec<egui::Rect> {
+    if rects.is_empty() {
+        return rects;
+    }
+    rects.sort_by(|a, b| {
+        a.min
+            .y
+            .partial_cmp(&b.min.y)
+            .unwrap()
+            .then(a.min.x.partial_cmp(&b.min.x).unwrap())
+    });
+    let mut out: Vec<egui::Rect> = Vec::new();
+    for r in rects {
+        if let Some(last) = out.last_mut() {
+            let same_line = (last.min.y - r.min.y).abs() < 0.5 && (last.max.y - r.max.y).abs() < 0.5;
+            let touching = r.min.x <= last.max.x + 0.5;
+            if same_line && touching {
+                *last = egui::Rect::from_min_max(
+                    last.min,
+                    egui::pos2(last.max.x.max(r.max.x), last.max.y.max(r.max.y)),
+                );
+                continue;
+            }
         }
-        _ => 1,
-    };
-    *last = Some((pos, now, count));
-    count
+        out.push(r);
+    }
+    out
 }
 
 fn request_page_text_if_needed(view: &mut DocView, page_index: usize) {
@@ -299,7 +316,6 @@ struct DocView {
     text_inflight: HashSet<usize>,
     text_request_id: u64,
     selection: Option<SelectionState>,
-    last_click: Option<(egui::Pos2, Instant, u32)>,
 }
 
 pub struct PdfMateApp {
@@ -453,7 +469,6 @@ impl PdfMateApp {
                                         text_inflight: HashSet::new(),
                                         text_request_id: 0,
                                         selection: None,
-                                        last_click: None,
                                     };
                                     let path_key = normalize_path_key(&view.path);
                                     self.app_state
@@ -953,6 +968,17 @@ mod tests {
         assert_eq!(cache.len(), 32);
         assert!(cache.contains_key(&31));
     }
+
+    #[test]
+    fn merge_adjacent_rects_on_same_line() {
+        let rects = vec![
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(10.0, 10.0)),
+            egui::Rect::from_min_max(egui::pos2(10.0, 0.0), egui::pos2(20.0, 10.0)),
+            egui::Rect::from_min_max(egui::pos2(30.0, 0.0), egui::pos2(40.0, 10.0)),
+        ];
+        let merged = merge_selection_rects(rects);
+        assert_eq!(merged.len(), 2);
+    }
 }
 
 impl eframe::App for PdfMateApp {
@@ -1033,6 +1059,15 @@ impl eframe::App for PdfMateApp {
                 ui.colored_label(Color32::YELLOW, msg);
             }
         });
+
+        let copy_pressed = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::C));
+        if copy_pressed && !ctx.wants_keyboard_input() {
+            if let AppState::Ready(view) = &self.state {
+                if let Some(text) = selected_text_for_view(view) {
+                    ctx.copy_text(text);
+                }
+            }
+        }
 
         if open_clicked {
             if let Some(path) = rfd::FileDialog::new()
@@ -1572,6 +1607,69 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                         }
                     }
                 }
+
+                if let Some(sel) = &view.selection {
+                    let (start, end) = ordered_text_pos(sel.anchor.clone(), sel.focus.clone());
+                    if page_index >= start.page && page_index <= end.page {
+                        if let Some(page_text) = view.text_cache.get(&page_index) {
+                            let bounds = view.page_bounds_pt.get(page_index).copied().unwrap_or((
+                                0.0,
+                                0.0,
+                                page_w_pt,
+                                view.page_sizes_pt[page_index].1,
+                            ));
+                            let mut rects = Vec::new();
+                            for (bi, block) in page_text.blocks.iter().enumerate() {
+                                for (li, line) in block.lines.iter().enumerate() {
+                                    for (ci, ch) in line.chars.iter().enumerate() {
+                                        let pos = TextPos {
+                                            page: page_index,
+                                            block: bi,
+                                            line: li,
+                                            char: ci,
+                                        };
+                                        let pos_end = TextPos {
+                                            page: page_index,
+                                            block: bi,
+                                            line: li,
+                                            char: ci + 1,
+                                        };
+                                        if pos_end <= start || pos >= end {
+                                            continue;
+                                        }
+                                        rects.push(map_search_rect_to_screen(
+                                            crate::task::protocol::SearchRect {
+                                                x0: ch.bbox.0,
+                                                y0: ch.bbox.1,
+                                                x1: ch.bbox.2,
+                                                y1: ch.bbox.3,
+                                            },
+                                            bounds,
+                                            page_rect,
+                                            zoom,
+                                        ));
+                                    }
+                                }
+                            }
+                            for r in merge_selection_rects(rects) {
+                                ui.painter().rect_filled(
+                                    r,
+                                    0.0,
+                                    Color32::from_rgba_unmultiplied(80, 140, 255, 80),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(text) = selected_text_for_view(view) {
+                response.context_menu(|ui| {
+                    if ui.button("Copy").clicked() {
+                        ui.ctx().copy_text(text.clone());
+                        ui.close_menu();
+                    }
+                });
             }
         });
     fatal
