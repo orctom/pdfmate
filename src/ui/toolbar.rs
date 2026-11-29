@@ -6,6 +6,7 @@ pub struct ToolbarAction {
     pub zoom_out: bool,
     pub fit_width: bool,
     pub retry_failed: bool,
+    pub toggle_toc: bool,
 }
 
 pub fn show_toolbar(
@@ -20,11 +21,15 @@ pub fn show_toolbar(
         zoom_out: false,
         fit_width: false,
         retry_failed: false,
+        toggle_toc: false,
     };
 
     ui.horizontal(|ui| {
         if ui.button("Open PDF").clicked() {
             action.open = true;
+        }
+        if ui.button("TOC").clicked() {
+            action.toggle_toc = true;
         }
         ui.separator();
         if ui.button("-").clicked() {

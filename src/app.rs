@@ -54,6 +54,9 @@ struct DocView {
     worker: WorkerHandle,
     current_page: usize,
     toc: Vec<crate::engine::toc::TocNode>,
+    toc_visible: bool,
+    toc_expanded: HashSet<u32>,
+    scroll_to_page: Option<usize>,
 }
 
 pub struct PdfMateApp {
@@ -129,6 +132,10 @@ impl PdfMateApp {
                                         page_sizes_pt.iter().map(|(_, h)| *h).collect();
                                     let tops = page_y_offsets(&page_heights_pt, PAGE_GAP_PT);
                                     let total_h = total_height(&page_heights_pt, PAGE_GAP_PT);
+                                    let mut toc_expanded = HashSet::new();
+                                    for node in &toc {
+                                        toc_expanded.insert(node.id);
+                                    }
                                     let mut view = DocView {
                                         path: path.clone(),
                                         page_count,
@@ -145,6 +152,9 @@ impl PdfMateApp {
                                         worker: worker_opt.take().expect("worker present"),
                                         current_page: 0,
                                         toc,
+                                        toc_visible: true,
+                                        toc_expanded,
+                                        scroll_to_page: None,
                                     };
                                     for page_index in failed_pages {
                                         view.failed.insert(RenderKey {
@@ -304,6 +314,7 @@ impl eframe::App for PdfMateApp {
         let mut zoom_out = false;
         let mut fit_width = false;
         let mut retry_failed = false;
+        let mut toggle_toc = false;
         let mut zoom = 1.0;
         let mut page_info = None;
         let mut has_failed = false;
@@ -321,6 +332,7 @@ impl eframe::App for PdfMateApp {
             zoom_out = action.zoom_out;
             fit_width = action.fit_width;
             retry_failed = action.retry_failed;
+            toggle_toc = action.toggle_toc;
         });
 
         if open_clicked {
@@ -332,6 +344,12 @@ impl eframe::App for PdfMateApp {
         if retry_failed {
             if let AppState::Ready(view) = &mut self.state {
                 view.failed.clear();
+            }
+        }
+
+        if toggle_toc {
+            if let AppState::Ready(view) = &mut self.state {
+                view.toc_visible = !view.toc_visible;
             }
         }
 
@@ -372,6 +390,31 @@ impl eframe::App for PdfMateApp {
 
         // Main panel
         let mut doc_fatal: Option<String> = None;
+
+        if let AppState::Ready(view) = &mut self.state {
+            if view.toc_visible {
+                let active_id = crate::ui::toc::active_toc_id(&view.toc, view.current_page);
+                egui::SidePanel::left("toc_panel")
+                    .resizable(true)
+                    .default_width(260.0)
+                    .width_range(180.0..=480.0)
+                    .show(ctx, |ui| {
+                        ui.heading("Contents");
+                        ui.separator();
+                        if view.toc.is_empty() {
+                            ui.label("No outline");
+                        } else {
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                let toc = view.toc.clone();
+                                for node in &toc {
+                                    render_toc_node(ui, node, &mut view.toc_expanded, active_id, &mut view.scroll_to_page);
+                                }
+                            });
+                        }
+                    });
+            }
+        }
+
         egui::CentralPanel::default().show(ctx, |ui| match &mut self.state {
             AppState::Empty => {
                 ui.centered_and_justified(|ui| {
@@ -400,6 +443,58 @@ impl eframe::App for PdfMateApp {
     }
 }
 
+fn render_toc_node(
+    ui: &mut egui::Ui,
+    node: &crate::engine::toc::TocNode,
+    expanded: &mut HashSet<u32>,
+    active_id: Option<u32>,
+    scroll_to_page: &mut Option<usize>,
+) {
+    let is_active = active_id == Some(node.id);
+    let has_children = !node.children.is_empty();
+    let is_expanded = expanded.contains(&node.id);
+
+    ui.horizontal(|ui| {
+        if has_children {
+            let icon = if is_expanded { "▾" } else { "▸" };
+            if ui.small_button(icon).clicked() {
+                if is_expanded {
+                    expanded.remove(&node.id);
+                } else {
+                    expanded.insert(node.id);
+                }
+            }
+        } else {
+            ui.add_space(18.0);
+        }
+
+        let label = if is_active {
+            egui::RichText::new(&node.title).strong()
+        } else {
+            egui::RichText::new(&node.title)
+        };
+
+        let response = if node.page_index.is_some() {
+            ui.selectable_label(is_active, label)
+        } else {
+            ui.add_enabled(false, egui::SelectableLabel::new(is_active, label))
+        };
+        if response.clicked() {
+            if let Some(page) = node.page_index {
+                *scroll_to_page = Some(page);
+            }
+        }
+    });
+
+    if has_children && expanded.contains(&node.id) {
+        ui.indent(("toc-children", node.id), |ui| {
+            for child in &node.children {
+                render_toc_node(ui, child, expanded, active_id, scroll_to_page);
+            }
+        });
+    }
+}
+
 fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
     let mut fatal: Option<String> = None;
     egui::ScrollArea::vertical()
@@ -419,6 +514,17 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                 Vec2::new(ui.available_width(), total_h.max(1.0)),
                 Sense::hover(),
             );
+            if let Some(target_page) = view.scroll_to_page.take() {
+                if target_page < tops.len() {
+                    let top = tops[target_page];
+                    let h = page_heights_screen[target_page];
+                    let target_rect = Rect::from_min_size(
+                        Pos2::new(rect.left(), rect.top() + top),
+                        Vec2::new(rect.width(), h),
+                    );
+                    ui.scroll_to_rect(target_rect, Some(egui::Align::TOP));
+                }
+            }
             let scroll_offset = ui.clip_rect().top() - rect.top();
             let viewport_h = ui.clip_rect().height();
 

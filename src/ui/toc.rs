@@ -24,6 +24,18 @@ pub fn active_toc_id(nodes: &[TocNode], current_page: usize) -> Option<u32> {
     active
 }
 
+pub fn page_for_node(nodes: &[TocNode], id: u32) -> Option<usize> {
+    for node in nodes {
+        if node.id == id {
+            return node.page_index;
+        }
+        if let Some(found) = page_for_node(&node.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,5 +90,12 @@ mod tests {
             children: vec![],
         }];
         assert_eq!(active_toc_id(&nodes, 0), None);
+    }
+
+    #[test]
+    fn page_for_node_finds_nested_node() {
+        let nodes = sample();
+        assert_eq!(page_for_node(&nodes, 2), Some(2));
+        assert_eq!(page_for_node(&nodes, 999), None);
     }
 }
