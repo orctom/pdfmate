@@ -23,7 +23,7 @@ pub fn print_document(req: &PrintRequest) -> Result<(), PrintError> {
 mod macos_impl {
     use super::{PrintError, PrintRequest};
     use objc2::AllocAnyThread;
-    use objc2_app_kit::{NSPrintInfo, NSPrintOperation};
+    use objc2_app_kit::NSPrintInfo;
     use objc2_foundation::{MainThreadMarker, NSCopying, NSString, NSURL};
     use objc2_pdf_kit::{PDFDocument, PDFPrintScalingMode};
 
@@ -38,10 +38,12 @@ mod macos_impl {
             .ok_or_else(|| PrintError::DialogFailed("invalid path encoding".to_string()))?;
         let ns_path = NSString::from_str(path);
         let url = NSURL::fileURLWithPath(&ns_path);
-        let pdf_doc = unsafe { PDFDocument::initWithURL(PDFDocument::alloc(), &url) }
-            .ok_or_else(|| PrintError::DialogFailed("failed to load PDF for printing".to_string()))?;
+        let pdf_doc =
+            unsafe { PDFDocument::initWithURL(PDFDocument::alloc(), &url) }.ok_or_else(|| {
+                PrintError::DialogFailed("failed to load PDF for printing".to_string())
+            })?;
 
-        let print_info = unsafe { NSPrintInfo::sharedPrintInfo().copy() };
+        let print_info = NSPrintInfo::sharedPrintInfo().copy();
         let op = unsafe {
             pdf_doc.printOperationForPrintInfo_scalingMode_autoRotate(
                 Some(&print_info),
@@ -52,12 +54,10 @@ mod macos_impl {
         }
         .ok_or_else(|| PrintError::DialogFailed("failed to create print operation".to_string()))?;
 
-        unsafe {
-            op.setShowsPrintPanel(true);
-            op.setShowsProgressPanel(true);
-        }
+        op.setShowsPrintPanel(true);
+        op.setShowsProgressPanel(true);
 
-        let ok = unsafe { op.runOperation() };
+        let ok = op.runOperation();
         if ok {
             Ok(())
         } else {

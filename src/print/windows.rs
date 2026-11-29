@@ -79,21 +79,21 @@ fn print_document_impl(req: &PrintRequest) -> Result<(), PrintError> {
             let dpi_x = GetDeviceCaps(Some(hdc), LOGPIXELSX).max(150) as f32;
             let dpi_y = GetDeviceCaps(Some(hdc), LOGPIXELSY).max(150) as f32;
 
-            let doc = mupdf::Document::open(req.path.to_string_lossy().as_ref()).map_err(|e| {
-                PrintError::DialogFailed(format!("open pdf failed: {e}"))
-            })?;
-            let page_count = doc.page_count().map_err(|e| {
-                PrintError::DialogFailed(format!("page count failed: {e}"))
-            })? as usize;
+            let doc = mupdf::Document::open(req.path.to_string_lossy().as_ref())
+                .map_err(|e| PrintError::DialogFailed(format!("open pdf failed: {e}")))?;
+            let page_count = doc
+                .page_count()
+                .map_err(|e| PrintError::DialogFailed(format!("page count failed: {e}")))?
+                as usize;
 
             for page_index in 0..page_count {
                 if StartPage(hdc) <= 0 {
                     return Err(PrintError::DialogFailed("StartPage failed".to_string()));
                 }
 
-                let page = doc.load_page(page_index as i32).map_err(|e| {
-                    PrintError::DialogFailed(format!("load page failed: {e}"))
-                })?;
+                let page = doc
+                    .load_page(page_index as i32)
+                    .map_err(|e| PrintError::DialogFailed(format!("load page failed: {e}")))?;
                 let zoom_x = dpi_x / 72.0;
                 let zoom_y = dpi_y / 72.0;
                 let matrix = mupdf::Matrix::new_scale(zoom_x, zoom_y);
