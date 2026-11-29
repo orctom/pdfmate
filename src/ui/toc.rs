@@ -98,4 +98,14 @@ mod tests {
         assert_eq!(page_for_node(&nodes, 2), Some(2));
         assert_eq!(page_for_node(&nodes, 999), None);
     }
+
+    #[test]
+    fn active_toc_id_ignores_non_jumpable_nodes() {
+        let nodes = vec![
+            TocNode { id: 1, title: "NoPage".into(), page_index: None, children: vec![] },
+            TocNode { id: 2, title: "Page2".into(), page_index: Some(2), children: vec![] },
+        ];
+        assert_eq!(active_toc_id(&nodes, 1), None);
+        assert_eq!(active_toc_id(&nodes, 2), Some(2));
+    }
 }
