@@ -1105,7 +1105,10 @@ impl eframe::App for PdfMateApp {
             }
         });
 
-        let copy_pressed = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::C));
+        let copy_pressed = ctx.input(|i| {
+            (i.modifiers.command && i.key_pressed(egui::Key::C))
+                || i.events.iter().any(|e| matches!(e, egui::Event::Copy))
+        });
         if copy_pressed && !ctx.wants_keyboard_input() {
             if let AppState::Ready(view) = &self.state {
                 if let Some(text) = selected_text_for_view(view) {
@@ -1392,18 +1395,10 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                 .or_else(|| ui.ctx().pointer_hover_pos());
             let primary_down = ui.input(|i| i.pointer.primary_down());
             let primary_released = ui.input(|i| i.pointer.primary_released());
-            let click_count =
-                if response.clicked() || response.double_clicked() || response.triple_clicked() {
-                    if response.triple_clicked() {
-                        3
-                    } else if response.double_clicked() {
-                        2
-                    } else {
-                        1
-                    }
-                } else {
-                    0
-                };
+            let primary_pressed =
+                ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
+            let double_clicked = response.double_clicked();
+            let triple_clicked = response.triple_clicked();
 
             if let Some(pos) = pointer_pos {
                 // Find page under pointer
@@ -1421,6 +1416,7 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                 }
 
                 if let Some((page_index, page_rect)) = hit_page {
+                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Text);
                     let bounds = view.page_bounds_pt.get(page_index).copied().unwrap_or((
                         0.0,
                         0.0,
@@ -1430,11 +1426,11 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                     let page_x = (pos.x - page_rect.left()) / zoom + bounds.0;
                     let page_y = (pos.y - page_rect.top()) / zoom + bounds.1;
 
-                    if click_count > 0 {
+                    if primary_pressed || double_clicked || triple_clicked {
                         request_page_text_if_needed(view, page_index);
                         if let Some(page_text) = view.text_cache.get(&page_index).cloned() {
                             if let Some(hit) = hit_test_page_text(&page_text, page_x, page_y) {
-                                if click_count >= 3 {
+                                if triple_clicked {
                                     if let Some((s, e)) = select_line_at(&page_text, hit) {
                                         view.selection = Some(SelectionState {
                                             anchor: s,
@@ -1442,7 +1438,7 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                                             selecting: false,
                                         });
                                     }
-                                } else if click_count == 2 {
+                                } else if double_clicked {
                                     if let Some((s, e)) = select_word_at(&page_text, hit) {
                                         view.selection = Some(SelectionState {
                                             anchor: s,
@@ -1457,10 +1453,10 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                                         selecting: true,
                                     });
                                 }
-                            } else if click_count == 1 {
+                            } else if primary_pressed && !double_clicked && !triple_clicked {
                                 view.selection = None;
                             }
-                        } else if click_count == 1 {
+                        } else if primary_pressed && !double_clicked && !triple_clicked {
                             view.selection = None;
                         }
                     } else if response.dragged() && primary_down {
@@ -1482,7 +1478,7 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                             }
                         }
                     }
-                } else if click_count == 1 {
+                } else if primary_pressed {
                     view.selection = None;
                 }
             }
