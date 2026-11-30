@@ -1,9 +1,6 @@
-//! GPU selection highlight drawn via an `egui_glow` paint callback.
-//!
-//! Light pages: multiply blending (`dst * color`) — the page background takes
-//! the highlight color while black text is mathematically unchanged. Dark
-//! pages: regular alpha blending with a dark gray, standing out against the
-//! darkened page background without covering the light text.
+//! GPU selection highlight drawn via an `egui_glow` paint callback: a uniform
+//! semi-transparent rectangle (alpha blending), like browser/PDF-viewer
+//! selection. Light pages use light blue; dark pages use dark gray.
 
 use std::sync::OnceLock;
 
@@ -150,24 +147,22 @@ unsafe fn draw(gl: &egui_glow::glow::Context, dark_pages: bool) {
     use egui_glow::glow::HasContext as _;
     let pipeline = PIPELINE.get_or_init(|| unsafe { Pipeline::new(gl) });
     gl.use_program(Some(pipeline.program));
-    if dark_pages {
-        // Alpha-blended dark gray (premultiplied for egui's ONE /
-        // ONE_MINUS_SRC_ALPHA blending).
-        let (r, g, b) = (85.0 / 255.0, 90.0 / 255.0, 100.0 / 255.0);
-        let a = 0.45_f32;
-        gl.uniform_4_f32(pipeline.u_color.as_ref(), r * a, g * a, b * a, a);
-        gl.blend_func(egui_glow::glow::ONE, egui_glow::glow::ONE_MINUS_SRC_ALPHA);
+    // Uniform semi-transparent rectangle (premultiplied for egui's ONE /
+    // ONE_MINUS_SRC_ALPHA blending), like browser/PDF-viewer selection: the
+    // block stays a clean rectangle over any page content.
+    let ((r, g, b), a) = if dark_pages {
+        ((85.0, 90.0, 100.0), 0.45_f32)
     } else {
-        // Multiply blend: background * highlight color, text unchanged.
-        gl.uniform_4_f32(
-            pipeline.u_color.as_ref(),
-            168.0 / 255.0,
-            203.0 / 255.0,
-            1.0,
-            1.0,
-        );
-        gl.blend_func(egui_glow::glow::DST_COLOR, egui_glow::glow::ZERO);
-    }
+        ((168.0, 203.0, 255.0), 0.40_f32)
+    };
+    gl.uniform_4_f32(
+        pipeline.u_color.as_ref(),
+        r / 255.0 * a,
+        g / 255.0 * a,
+        b / 255.0 * a,
+        a,
+    );
+    gl.blend_func(egui_glow::glow::ONE, egui_glow::glow::ONE_MINUS_SRC_ALPHA);
     if let Some(vao) = pipeline.vao {
         gl.bind_vertex_array(Some(vao));
     } else {

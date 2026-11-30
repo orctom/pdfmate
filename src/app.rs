@@ -3426,11 +3426,10 @@ fn render_doc_content(
                                 }
                             }
                         }
-                        // GPU selection highlight: multiply blending on
-                        // light pages changes only the background (black text
-                        // is unchanged by construction); dark pages get an
-                        // alpha-blended dark gray. Zero CPU per-pixel work,
-                        // so nothing can jitter or shift while dragging.
+                        // GPU selection highlight: one uniform semi-transparent
+                        // rectangle per line, drawn by a paint callback (zero
+                        // CPU per-pixel work, so nothing can jitter or shift
+                        // while dragging).
                         for line_rect in merge_selection_rects(rects) {
                             crate::ui::highlight_gl::draw_highlight(ui, line_rect, dark_pages);
                         }
