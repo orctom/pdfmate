@@ -1,3 +1,4 @@
+use crate::state::ThemePreference;
 use eframe::egui;
 
 pub struct BottomBarAction {
@@ -12,6 +13,7 @@ pub struct BottomBarAction {
     pub prev_page: bool,
     pub next_page: bool,
     pub last_page: bool,
+    pub theme_selected: Option<ThemePreference>,
 }
 
 fn icon_btn(ui: &mut egui::Ui, icon: &str, tooltip: &str) -> egui::Response {
@@ -20,6 +22,7 @@ fn icon_btn(ui: &mut egui::Ui, icon: &str, tooltip: &str) -> egui::Response {
         .on_hover_cursor(egui::CursorIcon::Default)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show_bottom_bar(
     ui: &mut egui::Ui,
     page_info: Option<(usize, usize)>,
@@ -28,6 +31,7 @@ pub fn show_bottom_bar(
     search_input: &mut String,
     search_status: &str,
     page_input: &mut String,
+    theme: ThemePreference,
 ) -> BottomBarAction {
     let mut action = BottomBarAction {
         zoom_in: false,
@@ -41,12 +45,37 @@ pub fn show_bottom_bar(
         prev_page: false,
         next_page: false,
         last_page: false,
+        theme_selected: None,
     };
 
     let full_width = ui.available_width();
     let bar_rect = ui.max_rect();
     ui.horizontal(|ui| {
         ui.set_min_width(full_width);
+
+        let theme_label = match theme {
+            ThemePreference::System => "跟随系统",
+            ThemePreference::Light => "日间",
+            ThemePreference::Dark => "夜间",
+        };
+        egui::ComboBox::from_id_source("status_theme_combo")
+            .selected_text(theme_label)
+            .width(90.0)
+            .show_ui(ui, |ui| {
+                for (label, pref) in [
+                    ("跟随系统", ThemePreference::System),
+                    ("日间", ThemePreference::Light),
+                    ("夜间", ThemePreference::Dark),
+                ] {
+                    if ui
+                        .selectable_label(theme == pref, label)
+                        .on_hover_cursor(egui::CursorIcon::Default)
+                        .clicked()
+                    {
+                        action.theme_selected = Some(pref);
+                    }
+                }
+            });
 
         // Right side: zoom controls + search (right-aligned)
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

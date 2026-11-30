@@ -815,7 +815,7 @@ impl PdfMateApp {
                                         worker: spawn_worker(), // placeholder, replaced below
                                         current_page: 0,
                                         toc,
-                                        toc_visible: true,
+                                        toc_visible: false,
                                         toc_expanded,
                                         scroll_to_page: None,
                                         pending_scroll_y: None,
@@ -1752,15 +1752,6 @@ impl eframe::App for PdfMateApp {
                         crate::ui::macos_menu::NativeMenuAction::Quit => {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
-                        crate::ui::macos_menu::NativeMenuAction::ThemeSystem => {
-                            theme_selected = Some(ThemePreference::System)
-                        }
-                        crate::ui::macos_menu::NativeMenuAction::ThemeLight => {
-                            theme_selected = Some(ThemePreference::Light)
-                        }
-                        crate::ui::macos_menu::NativeMenuAction::ThemeDark => {
-                            theme_selected = Some(ThemePreference::Dark)
-                        }
                     }
                 }
             }
@@ -1883,28 +1874,6 @@ impl eframe::App for PdfMateApp {
                     .response
                     .on_hover_text("文件")
                     .on_hover_cursor(egui::CursorIcon::Default);
-                    ui.menu_button("👁", |ui| {
-                        ui.menu_button("🎨", |ui| {
-                            let current = self.app_state.theme;
-                            for (label, pref) in [
-                                ("跟随系统", ThemePreference::System),
-                                ("浅色", ThemePreference::Light),
-                                ("深色", ThemePreference::Dark),
-                            ] {
-                                let checked = current == pref;
-                                if ui.selectable_label(checked, label).clicked() {
-                                    theme_selected = Some(pref);
-                                    ui.close_menu();
-                                }
-                            }
-                        })
-                        .response
-                        .on_hover_text("主题")
-                        .on_hover_cursor(egui::CursorIcon::Default);
-                    })
-                    .response
-                    .on_hover_text("视图")
-                    .on_hover_cursor(egui::CursorIcon::Default);
                 });
             });
         }
@@ -1944,13 +1913,10 @@ impl eframe::App for PdfMateApp {
                                 })
                                 .collect();
                             for (id, title, full, active) in tabs_snapshot {
-                                let resp = ui
+                                let _resp = ui
                                     .selectable_label(active, &title)
                                     .on_hover_text(&full)
                                     .on_hover_cursor(egui::CursorIcon::Default);
-                                if resp.clicked() {
-                                    switch_tab = Some(id);
-                                }
                                 if ui
                                     .small_button("×")
                                     .on_hover_cursor(egui::CursorIcon::Default)
@@ -1968,6 +1934,7 @@ impl eframe::App for PdfMateApp {
 
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
             let mut dummy_page_input = String::new();
+            let theme = self.app_state.theme;
             let action = match self.active_tab_mut().map(|t| &mut t.state) {
                 Some(TabState::Ready(view)) => show_bottom_bar(
                     ui,
@@ -1977,6 +1944,7 @@ impl eframe::App for PdfMateApp {
                     &mut view.search_input,
                     &search_status,
                     &mut view.page_input,
+                    theme,
                 ),
                 _ => show_bottom_bar(
                     ui,
@@ -1986,6 +1954,7 @@ impl eframe::App for PdfMateApp {
                     &mut dummy_search,
                     &search_status,
                     &mut dummy_page_input,
+                    theme,
                 ),
             };
             zoom_in = action.zoom_in;
@@ -1999,6 +1968,9 @@ impl eframe::App for PdfMateApp {
             page_prev = action.prev_page;
             page_next = action.next_page;
             page_last = action.last_page;
+            if let Some(pref) = action.theme_selected {
+                theme_selected = Some(pref);
+            }
 
             let cmd_i = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::I));
             if cmd_i
@@ -2317,7 +2289,7 @@ impl eframe::App for PdfMateApp {
                     egui::SidePanel::left("toc_panel")
                         .resizable(true)
                         .default_width(260.0)
-                        .width_range(45.0..=720.0)
+                        .width_range(22.5..=720.0)
                         .show(ctx, |ui| {
                             ui.heading("大纲");
                             ui.separator();

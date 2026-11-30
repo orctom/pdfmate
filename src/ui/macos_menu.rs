@@ -2,7 +2,7 @@
 
 use muda::{
     accelerator::{Accelerator, CMD_OR_CTRL},
-    CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu,
+    Menu, MenuEvent, MenuId, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu,
 };
 use std::collections::HashMap;
 
@@ -16,9 +16,6 @@ pub enum NativeMenuAction {
     Properties,
     CloseTab,
     Quit,
-    ThemeSystem,
-    ThemeLight,
-    ThemeDark,
 }
 
 pub struct NativeMenu {
@@ -104,23 +101,7 @@ impl NativeMenu {
         actions.insert(quit_item.id().clone(), NativeMenuAction::Quit);
         file_menu.append(&quit_item).map_err(|e| e.to_string())?;
 
-        let view_menu = Submenu::new("视图", true);
-        let theme_menu = Submenu::new("主题", true);
-        let theme_system = CheckMenuItem::new("跟随系统", true, true, None);
-        let theme_light = CheckMenuItem::new("浅色", true, false, None);
-        let theme_dark = CheckMenuItem::new("深色", true, false, None);
-        actions.insert(theme_system.id().clone(), NativeMenuAction::ThemeSystem);
-        actions.insert(theme_light.id().clone(), NativeMenuAction::ThemeLight);
-        actions.insert(theme_dark.id().clone(), NativeMenuAction::ThemeDark);
-        theme_menu
-            .append(&theme_system)
-            .map_err(|e| e.to_string())?;
-        theme_menu.append(&theme_light).map_err(|e| e.to_string())?;
-        theme_menu.append(&theme_dark).map_err(|e| e.to_string())?;
-        view_menu.append(&theme_menu).map_err(|e| e.to_string())?;
-
         menu.append(&file_menu).map_err(|e| e.to_string())?;
-        menu.append(&view_menu).map_err(|e| e.to_string())?;
 
         menu.init_for_nsapp();
         Ok(Self {
