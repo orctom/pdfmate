@@ -469,8 +469,8 @@ fn request_page_text_if_needed(view: &mut DocView, page_index: usize) {
 
 #[derive(Clone, Copy)]
 struct ZoomAnchor {
-    /// Absolute screen y of the pointer when the zoom was requested.
-    pointer_y: f32,
+    /// Absolute screen position of the pointer when the zoom was requested.
+    pointer_pos: egui::Pos2,
     old_zoom: f32,
 }
 
@@ -2381,7 +2381,7 @@ impl eframe::App for PdfMateApp {
                 if (new_zoom - old_zoom).abs() > f32::EPSILON {
                     if let Some(pos) = pointer_pos {
                         view.zoom_anchor = Some(ZoomAnchor {
-                            pointer_y: pos.y,
+                            pointer_pos: pos,
                             old_zoom,
                         });
                         view.pending_scroll_y = None;
@@ -2526,9 +2526,6 @@ impl eframe::App for PdfMateApp {
             }
         }
 
-        if ctx.output(|o| o.cursor_icon) == egui::CursorIcon::Text {
-            ctx.output_mut(|o| o.cursor_icon = egui::CursorIcon::Default);
-        }
         ctx.request_repaint_after(Duration::from_millis(16));
     }
 }
@@ -2654,11 +2651,19 @@ fn apply_theme_preference(
     pref: ThemePreference,
     system_theme: Option<eframe::Theme>,
 ) {
-    if effective_dark_mode(pref, system_theme) {
-        ctx.set_visuals(egui::Visuals::dark());
+    let mut visuals = if effective_dark_mode(pref, system_theme) {
+        egui::Visuals::dark()
     } else {
-        ctx.set_visuals(egui::Visuals::light());
-    }
+        egui::Visuals::light()
+    };
+    // Uniform arrow cursor on interactive widgets; I-beam stays limited to
+    // selectable document text and text inputs (egui sets those itself).
+    visuals.interact_cursor = Some(egui::CursorIcon::Default);
+    ctx.set_visuals(visuals);
+    ctx.style_mut(|style| {
+        style.interaction.selectable_labels = false;
+        style.interaction.multi_widget_text_select = false;
+    });
 }
 
 fn effective_dark_pages(theme_pref: ThemePreference, system_theme: Option<eframe::Theme>) -> bool {
@@ -2841,18 +2846,22 @@ fn render_doc(
 ) -> Option<String> {
     if let Some(anchor) = view.zoom_anchor.take() {
         let viewport = ui.clip_rect();
-        let cursor_y = anchor.pointer_y - viewport.top();
-        if (0.0..=viewport.height()).contains(&cursor_y) {
+        let cursor_y = anchor.pointer_pos.y - viewport.top();
+        let cursor_x = anchor.pointer_pos.x - viewport.left();
+        if (0.0..=viewport.height()).contains(&cursor_y)
+            && (0.0..=viewport.width()).contains(&cursor_x)
+        {
             let ratio = view.zoom / anchor.old_zoom;
             let scroll_id = ui.make_persistent_id(egui::Id::new(("doc_scroll", tab_id)));
             let mut state = egui::scroll_area::State::load(ui.ctx(), scroll_id).unwrap_or_default();
             state.offset.y = anchored_scroll_y(state.offset.y, cursor_y, ratio);
+            state.offset.x = anchored_scroll_y(state.offset.x, cursor_x, ratio);
             state.store(ui.ctx(), scroll_id);
         }
     }
 
     let mut fatal: Option<String> = None;
-    egui::ScrollArea::vertical()
+    egui::ScrollArea::both()
         .id_source(("doc_scroll", tab_id))
         .animated(false)
         .auto_shrink([false, false])
@@ -2864,8 +2873,17 @@ fn render_doc(
             let tops = page_y_offsets(&page_heights_screen, page_gap);
             let total_h = total_height(&page_heights_screen, page_gap);
 
+            // Grow the content beyond the viewport when pages are wider than
+            // the screen so a horizontal scrollbar appears.
+            let max_page_w = view
+                .page_sizes_pt
+                .iter()
+                .map(|(w, _)| w * zoom)
+                .fold(0.0f32, f32::max);
+            let content_w = ui.available_width().max(max_page_w + 40.0);
+
             let (rect, response) = ui.allocate_exact_size(
-                Vec2::new(ui.available_width(), total_h.max(1.0)),
+                Vec2::new(content_w, total_h.max(1.0)),
                 Sense::click_and_drag(),
             );
 
@@ -2911,7 +2929,7 @@ fn render_doc(
                         .get(&page_index)
                         .and_then(|links| hit_test_link(links, page_x, page_y));
                     if link_hit.is_some() {
-                        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+                        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Default);
                     } else {
                         ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Text);
                     }
