@@ -9,7 +9,7 @@ use eframe::egui::{
 use crate::cache::bitmap_lru::BitmapLruCache;
 use crate::state::{
     clamp_reading_state, default_state_path, load_state, normalize_path_key, save_state,
-    AppStateData, ReadingState,
+    AppStateData, ReadingState, ThemePreference,
 };
 use crate::task::protocol::{Command, RenderKey, WorkerEvent};
 use crate::task::worker::{spawn_worker, WorkerHandle};
@@ -425,19 +425,18 @@ pub struct PdfMateApp {
     print_result_rx: Option<crossbeam_channel::Receiver<Result<(), crate::print::PrintError>>>,
 }
 
-impl Default for PdfMateApp {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl PdfMateApp {
-    pub fn new() -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let state_path = default_state_path();
         let app_state = state_path
             .as_ref()
             .map(|p| load_state(p))
             .unwrap_or_default();
+        apply_theme_preference(
+            &cc.egui_ctx,
+            app_state.theme,
+            cc.integration_info.system_theme,
+        );
         Self {
             state: AppState::Empty,
             app_state,
@@ -1250,6 +1249,27 @@ mod tests {
         assert_eq!(format_file_size(1024), "1.00 KB");
         assert_eq!(format_file_size(1024 * 1024), "1.00 MB");
     }
+
+    #[test]
+    fn effective_dark_mode_respects_preference() {
+        assert!(effective_dark_mode(
+            ThemePreference::Dark,
+            Some(eframe::Theme::Light)
+        ));
+        assert!(!effective_dark_mode(
+            ThemePreference::Light,
+            Some(eframe::Theme::Dark)
+        ));
+        assert!(effective_dark_mode(
+            ThemePreference::System,
+            Some(eframe::Theme::Dark)
+        ));
+        assert!(!effective_dark_mode(
+            ThemePreference::System,
+            Some(eframe::Theme::Light)
+        ));
+        assert!(!effective_dark_mode(ThemePreference::System, None));
+    }
 }
 
 impl eframe::App for PdfMateApp {
@@ -1258,9 +1278,10 @@ impl eframe::App for PdfMateApp {
         self.persist_app_state();
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // Poll events
         self.poll_worker(ctx);
+        apply_theme_preference(ctx, self.app_state.theme, frame.info().system_theme);
         if let Some(rx) = &self.print_result_rx {
             match rx.try_recv() {
                 Ok(result) => {
@@ -1298,6 +1319,7 @@ impl eframe::App for PdfMateApp {
         let mut search_next = false;
         let mut print_clicked = false;
         let mut properties_clicked = false;
+        let mut theme_selected: Option<ThemePreference> = None;
 
         let recent_files: Vec<String> = self
             .app_state
@@ -1364,6 +1386,22 @@ impl eframe::App for PdfMateApp {
                         ui.close_menu();
                     }
                 });
+                ui.menu_button("View", |ui| {
+                    ui.menu_button("Theme", |ui| {
+                        let current = self.app_state.theme;
+                        for (label, pref) in [
+                            ("System", ThemePreference::System),
+                            ("Light", ThemePreference::Light),
+                            ("Dark", ThemePreference::Dark),
+                        ] {
+                            let checked = current == pref;
+                            if ui.selectable_label(checked, label).clicked() {
+                                theme_selected = Some(pref);
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                });
             });
         });
 
@@ -1405,6 +1443,11 @@ impl eframe::App for PdfMateApp {
             let cmd_i = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::I));
             if cmd_i && matches!(self.state, AppState::Ready(_)) {
                 properties_clicked = true;
+            }
+            if let Some(pref) = theme_selected {
+                self.app_state.theme = pref;
+                apply_theme_preference(ctx, pref, frame.info().system_theme);
+                self.persist_app_state();
             }
             if let Some(msg) = &self.status_message {
                 ui.colored_label(Color32::YELLOW, msg);
@@ -1773,6 +1816,26 @@ fn display_meta_value(value: &str) -> String {
         "-".to_string()
     } else {
         trimmed.to_string()
+    }
+}
+
+fn effective_dark_mode(pref: ThemePreference, system_theme: Option<eframe::Theme>) -> bool {
+    match pref {
+        ThemePreference::Dark => true,
+        ThemePreference::Light => false,
+        ThemePreference::System => matches!(system_theme, Some(eframe::Theme::Dark)),
+    }
+}
+
+fn apply_theme_preference(
+    ctx: &egui::Context,
+    pref: ThemePreference,
+    system_theme: Option<eframe::Theme>,
+) {
+    if effective_dark_mode(pref, system_theme) {
+        ctx.set_visuals(egui::Visuals::dark());
+    } else {
+        ctx.set_visuals(egui::Visuals::light());
     }
 }
 

@@ -5,11 +5,22 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppStateData {
     pub version: u32,
     pub recent_files: Vec<RecentFile>,
     pub reading_states: HashMap<String, ReadingState>,
+    #[serde(default)]
+    pub theme: ThemePreference,
 }
 
 impl Default for AppStateData {
@@ -18,6 +29,7 @@ impl Default for AppStateData {
             version: 1,
             recent_files: Vec::new(),
             reading_states: HashMap::new(),
+            theme: ThemePreference::System,
         }
     }
 }
@@ -198,5 +210,30 @@ mod tests {
     fn normalize_path_key_returns_string() {
         let key = normalize_path_key(Path::new("/tmp/does-not-exist.pdf"));
         assert!(key.ends_with("does-not-exist.pdf"));
+    }
+
+    #[test]
+    fn theme_defaults_to_system_and_roundtrips() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let mut state = AppStateData::default();
+        assert_eq!(state.theme, ThemePreference::System);
+        state.theme = ThemePreference::Dark;
+        save_state(&path, &state).unwrap();
+        let loaded = load_state(&path);
+        assert_eq!(loaded.theme, ThemePreference::Dark);
+    }
+
+    #[test]
+    fn old_state_without_theme_defaults_to_system() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        std::fs::write(
+            &path,
+            r#"{"version":1,"recent_files":[],"reading_states":{}}"#,
+        )
+        .unwrap();
+        let loaded = load_state(&path);
+        assert_eq!(loaded.theme, ThemePreference::System);
     }
 }
