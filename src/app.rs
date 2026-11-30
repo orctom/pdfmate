@@ -425,36 +425,6 @@ fn request_page_links_if_needed(view: &mut DocView, page_index: usize) {
     });
 }
 
-fn merge_selection_rects(mut rects: Vec<egui::Rect>) -> Vec<egui::Rect> {
-    if rects.is_empty() {
-        return rects;
-    }
-    rects.sort_by(|a, b| {
-        a.min
-            .y
-            .partial_cmp(&b.min.y)
-            .unwrap()
-            .then(a.min.x.partial_cmp(&b.min.x).unwrap())
-    });
-    let mut out: Vec<egui::Rect> = Vec::new();
-    for r in rects {
-        if let Some(last) = out.last_mut() {
-            let same_line =
-                (last.min.y - r.min.y).abs() < 0.5 && (last.max.y - r.max.y).abs() < 0.5;
-            let touching = r.min.x <= last.max.x + 0.5;
-            if same_line && touching {
-                *last = egui::Rect::from_min_max(
-                    last.min,
-                    egui::pos2(last.max.x.max(r.max.x), last.max.y.max(r.max.y)),
-                );
-                continue;
-            }
-        }
-        out.push(r);
-    }
-    out
-}
-
 /// Paint selection highlights so only the page background behind the glyphs
 /// changes color: the highlight is composited as a mask texture that is
 /// transparent over glyph (dark) pixels and opaque highlight over background
@@ -1498,17 +1468,6 @@ mod tests {
         evict_text_cache(&mut cache, &selected, 32);
         assert_eq!(cache.len(), 32);
         assert!(cache.contains_key(&31));
-    }
-
-    #[test]
-    fn merge_adjacent_rects_on_same_line() {
-        let rects = vec![
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(10.0, 10.0)),
-            egui::Rect::from_min_max(egui::pos2(10.0, 0.0), egui::pos2(20.0, 10.0)),
-            egui::Rect::from_min_max(egui::pos2(30.0, 0.0), egui::pos2(40.0, 10.0)),
-        ];
-        let merged = merge_selection_rects(rects);
-        assert_eq!(merged.len(), 2);
     }
 
     #[test]
@@ -3378,8 +3337,8 @@ fn render_doc_content(
                 }
             }
 
-            // Copy the ordered selection range out of `view` so the mutable
-            // line-mask cache can be updated below while iterating rects.
+            // Copy the ordered selection range out of `view` so highlight
+            // rects can be computed below.
             let sel_range = view
                 .selection
                 .as_ref()
@@ -3393,9 +3352,17 @@ fn render_doc_content(
                             page_w_pt,
                             view.page_sizes_pt[page_index].1,
                         ));
-                        let mut rects = Vec::new();
+                        // One highlight rect per selected LINE: the vertical
+                        // extent is tiled to the midpoint between adjacent
+                        // selected lines so consecutive lines form one
+                        // continuous rectangular block (no gaps); the
+                        // horizontal extent follows the selected chars on
+                        // that line.
+                        let mut sel_lines: Vec<((f32, f32), f32, f32)> = Vec::new();
                         for (bi, block) in page_text.blocks.iter().enumerate() {
                             for (li, line) in block.lines.iter().enumerate() {
+                                let mut sel_x0: Option<f32> = None;
+                                let mut sel_x1: Option<f32> = None;
                                 for (ci, ch) in line.chars.iter().enumerate() {
                                     let pos = TextPos {
                                         page: page_index,
@@ -3412,25 +3379,55 @@ fn render_doc_content(
                                     if pos_end <= start || pos >= end {
                                         continue;
                                     }
-                                    rects.push(map_search_rect_to_screen(
-                                        crate::task::protocol::SearchRect {
-                                            x0: ch.bbox.0,
-                                            y0: ch.bbox.1,
-                                            x1: ch.bbox.2,
-                                            y1: ch.bbox.3,
-                                        },
-                                        bounds,
-                                        page_rect,
-                                        zoom,
-                                    ));
+                                    sel_x0 = Some(match sel_x0 {
+                                        Some(v) => v.min(ch.bbox.0),
+                                        None => ch.bbox.0,
+                                    });
+                                    sel_x1 = Some(match sel_x1 {
+                                        Some(v) => v.max(ch.bbox.2),
+                                        None => ch.bbox.2,
+                                    });
                                 }
+                                if let (Some(x0), Some(x1)) = (sel_x0, sel_x1) {
+                                    let (x0, x1) = (x0.max(line.bbox.0), x1.min(line.bbox.2));
+                                    if x1 > x0 {
+                                        sel_lines.push(((line.bbox.1, line.bbox.3), x0, x1));
+                                    }
+                                }
+                            }
+                        }
+                        let mut line_rects = Vec::new();
+                        let n = sel_lines.len();
+                        for (i, ((ly0, ly1), x0, x1)) in sel_lines.iter().enumerate() {
+                            let y0 = if i > 0 {
+                                (sel_lines[i - 1].0 .1 + ly0) * 0.5
+                            } else {
+                                *ly0
+                            };
+                            let y1 = if i + 1 < n {
+                                (ly1 + sel_lines[i + 1].0 .0) * 0.5
+                            } else {
+                                *ly1
+                            };
+                            if y1 > y0 {
+                                line_rects.push(map_search_rect_to_screen(
+                                    crate::task::protocol::SearchRect {
+                                        x0: *x0,
+                                        y0,
+                                        x1: *x1,
+                                        y1,
+                                    },
+                                    bounds,
+                                    page_rect,
+                                    zoom,
+                                ));
                             }
                         }
                         // GPU selection highlight: one uniform semi-transparent
                         // rectangle per line, drawn by a paint callback (zero
                         // CPU per-pixel work, so nothing can jitter or shift
                         // while dragging).
-                        for line_rect in merge_selection_rects(rects) {
+                        for line_rect in line_rects {
                             crate::ui::highlight_gl::draw_highlight(ui, line_rect, dark_pages);
                         }
                     }
