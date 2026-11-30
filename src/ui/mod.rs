@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+pub mod macos_menu;
 pub mod scroll;
 pub mod toc;
 pub mod toolbar;

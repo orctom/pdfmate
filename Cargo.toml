@@ -24,6 +24,7 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSURL"] }
 objc2-app-kit = { version = "0.3", features = ["NSPrintInfo", "NSPrintOperation", "NSRunningApplication"] }
 objc2-pdf-kit = { version = "0.3", features = ["PDFDocument"] }
+muda = "0.14"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.58", features = [

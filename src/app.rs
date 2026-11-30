@@ -531,6 +531,40 @@ struct DocView {
     properties_open: bool,
 }
 
+fn install_cjk_fonts(ctx: &egui::Context) {
+    let candidates: &[&str] = &[
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "/Library/Fonts/Arial Unicode.ttf",
+        "C:\\Windows\\Fonts\\msyh.ttf",
+        "C:\\Windows\\Fonts\\msyhbd.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    ];
+    let mut loaded = None;
+    for path in candidates {
+        if let Ok(data) = std::fs::read(path) {
+            loaded = Some((path.to_string(), data));
+            break;
+        }
+    }
+    let Some((path, data)) = loaded else {
+        log::warn!("no CJK font found; Chinese characters may not render correctly");
+        return;
+    };
+    let mut fonts = egui::FontDefinitions::default();
+    fonts
+        .font_data
+        .insert("cjk_fallback".to_owned(), egui::FontData::from_owned(data));
+    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+        family.push("cjk_fallback".to_owned());
+    }
+    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+        family.push("cjk_fallback".to_owned());
+    }
+    ctx.set_fonts(fonts);
+    log::info!("loaded CJK font fallback from {}", path);
+}
+
 pub struct PdfMateApp {
     tabs: Vec<Tab>,
     active_tab_id: Option<u64>,
@@ -540,10 +574,13 @@ pub struct PdfMateApp {
     status_message: Option<String>,
     print_result_rx: Option<crossbeam_channel::Receiver<Result<(), crate::print::PrintError>>>,
     last_dark_pages_effective: Option<bool>,
+    #[cfg(target_os = "macos")]
+    native_menu: Option<crate::ui::macos_menu::NativeMenu>,
 }
 
 impl PdfMateApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        install_cjk_fonts(&cc.egui_ctx);
         let state_path = default_state_path();
         let app_state = state_path
             .as_ref()
@@ -558,6 +595,21 @@ impl PdfMateApp {
             restored_tabs(&app_state.open_tabs, app_state.active_tab_path.as_deref());
         let active_tab_id = active_idx.and_then(|i| tabs.get(i).map(|t| t.id));
         let next_tab_id = tabs.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+        #[cfg(target_os = "macos")]
+        let native_menu = {
+            let recent_paths: Vec<String> = app_state
+                .recent_files
+                .iter()
+                .map(|r| r.path.clone())
+                .collect();
+            match crate::ui::macos_menu::NativeMenu::build(&recent_paths) {
+                Ok(m) => Some(m),
+                Err(e) => {
+                    log::warn!("failed to build native menu: {e}");
+                    None
+                }
+            }
+        };
         let mut app = Self {
             tabs,
             active_tab_id,
@@ -567,6 +619,8 @@ impl PdfMateApp {
             status_message: None,
             print_result_rx: None,
             last_dark_pages_effective: None,
+            #[cfg(target_os = "macos")]
+            native_menu,
         };
         if let Some(id) = app.active_tab_id {
             app.start_loading_tab(id);
@@ -1679,7 +1733,6 @@ impl eframe::App for PdfMateApp {
         let mut open_recent: Option<String> = None;
         let mut clear_recent = false;
         let mut remove_missing_recent = false;
-        let mut search_submit = false;
         let mut search_prev = false;
         let mut search_next = false;
         let mut print_clicked = false;
@@ -1700,90 +1753,149 @@ impl eframe::App for PdfMateApp {
             _ => String::new(),
         };
 
-        egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
-            egui::menu::bar(ui, |ui| {
-                ui.menu_button("File", |ui| {
-                    if ui.button("Open...").clicked() {
-                        open_clicked = true;
-                        ui.close_menu();
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(menu) = &mut self.native_menu {
+                let _ = menu.update_recent(&recent_files);
+                for action in menu.poll_actions() {
+                    match action {
+                        crate::ui::macos_menu::NativeMenuAction::Open => open_clicked = true,
+                        crate::ui::macos_menu::NativeMenuAction::OpenRecent(path) => {
+                            open_recent = Some(path)
+                        }
+                        crate::ui::macos_menu::NativeMenuAction::ClearRecent => clear_recent = true,
+                        crate::ui::macos_menu::NativeMenuAction::RemoveMissingRecent => {
+                            remove_missing_recent = true
+                        }
+                        crate::ui::macos_menu::NativeMenuAction::Print => print_clicked = true,
+                        crate::ui::macos_menu::NativeMenuAction::Properties => {
+                            properties_clicked = true
+                        }
+                        crate::ui::macos_menu::NativeMenuAction::CloseTab => {
+                            if let Some(id) = self.active_tab_id {
+                                close_tab_id = Some(id);
+                            }
+                        }
+                        crate::ui::macos_menu::NativeMenuAction::Quit => {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        crate::ui::macos_menu::NativeMenuAction::ThemeSystem => {
+                            theme_selected = Some(ThemePreference::System)
+                        }
+                        crate::ui::macos_menu::NativeMenuAction::ThemeLight => {
+                            theme_selected = Some(ThemePreference::Light)
+                        }
+                        crate::ui::macos_menu::NativeMenuAction::ThemeDark => {
+                            theme_selected = Some(ThemePreference::Dark)
+                        }
                     }
-                    ui.menu_button("Recent", |ui| {
-                        if recent_files.is_empty() {
-                            ui.label("No recent files");
-                        } else {
-                            for path in &recent_files {
-                                let label = std::path::Path::new(path)
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or(path);
-                                let exists = std::path::Path::new(path).exists();
-                                let text = if exists {
-                                    label.to_string()
-                                } else {
-                                    format!("{label} (missing)")
-                                };
-                                if ui.add_enabled(exists, egui::Button::new(text)).clicked() {
-                                    open_recent = Some(path.clone());
+                }
+            }
+        }
+
+        let show_in_app_menu = {
+            #[cfg(target_os = "macos")]
+            {
+                self.native_menu.is_none()
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                true
+            }
+        };
+        if show_in_app_menu {
+            egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
+                egui::menu::bar(ui, |ui| {
+                    ui.menu_button("File", |ui| {
+                        if ui.button("Open...").clicked() {
+                            open_clicked = true;
+                            ui.close_menu();
+                        }
+                        ui.menu_button("Recent", |ui| {
+                            if recent_files.is_empty() {
+                                ui.label("No recent files");
+                            } else {
+                                for path in &recent_files {
+                                    let label = std::path::Path::new(path)
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or(path);
+                                    let exists = std::path::Path::new(path).exists();
+                                    let text = if exists {
+                                        label.to_string()
+                                    } else {
+                                        format!("{label} (missing)")
+                                    };
+                                    if ui.add_enabled(exists, egui::Button::new(text)).clicked() {
+                                        open_recent = Some(path.clone());
+                                        ui.close_menu();
+                                    }
+                                }
+                                ui.separator();
+                                if ui.button("Remove missing").clicked() {
+                                    remove_missing_recent = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Clear recent").clicked() {
+                                    clear_recent = true;
                                     ui.close_menu();
                                 }
                             }
-                            ui.separator();
-                            if ui.button("Remove missing").clicked() {
-                                remove_missing_recent = true;
-                                ui.close_menu();
+                        });
+                        ui.separator();
+                        let has_doc = matches!(
+                            self.active_tab().map(|t| &t.state),
+                            Some(TabState::Ready(_))
+                        );
+                        if ui
+                            .add_enabled(has_doc, egui::Button::new("Print..."))
+                            .clicked()
+                        {
+                            print_clicked = true;
+                            ui.close_menu();
+                        }
+                        if ui
+                            .add_enabled(has_doc, egui::Button::new("Properties..."))
+                            .clicked()
+                        {
+                            properties_clicked = true;
+                            ui.close_menu();
+                        }
+                        let has_tab = self.active_tab_id.is_some();
+                        if ui
+                            .add_enabled(has_tab, egui::Button::new("Close Tab"))
+                            .clicked()
+                        {
+                            if let Some(id) = self.active_tab_id {
+                                close_tab_id = Some(id);
                             }
-                            if ui.button("Clear recent").clicked() {
-                                clear_recent = true;
-                                ui.close_menu();
-                            }
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("Quit").clicked() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                            ui.close_menu();
                         }
                     });
-                    ui.separator();
-                    let has_doc = matches!(
-                        self.active_tab().map(|t| &t.state),
-                        Some(TabState::Ready(_))
-                    );
-                    if ui
-                        .add_enabled(has_doc, egui::Button::new("Properties..."))
-                        .clicked()
-                    {
-                        properties_clicked = true;
-                        ui.close_menu();
-                    }
-                    let has_tab = self.active_tab_id.is_some();
-                    if ui
-                        .add_enabled(has_tab, egui::Button::new("Close Tab"))
-                        .clicked()
-                    {
-                        if let Some(id) = self.active_tab_id {
-                            close_tab_id = Some(id);
-                        }
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui.button("Quit").clicked() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                        ui.close_menu();
-                    }
-                });
-                ui.menu_button("View", |ui| {
-                    ui.menu_button("Theme", |ui| {
-                        let current = self.app_state.theme;
-                        for (label, pref) in [
-                            ("System", ThemePreference::System),
-                            ("Light", ThemePreference::Light),
-                            ("Dark", ThemePreference::Dark),
-                        ] {
-                            let checked = current == pref;
-                            if ui.selectable_label(checked, label).clicked() {
-                                theme_selected = Some(pref);
-                                ui.close_menu();
+                    ui.menu_button("View", |ui| {
+                        ui.menu_button("Theme", |ui| {
+                            let current = self.app_state.theme;
+                            for (label, pref) in [
+                                ("System", ThemePreference::System),
+                                ("Light", ThemePreference::Light),
+                                ("Dark", ThemePreference::Dark),
+                            ] {
+                                let checked = current == pref;
+                                if ui.selectable_label(checked, label).clicked() {
+                                    theme_selected = Some(pref);
+                                    ui.close_menu();
+                                }
                             }
-                        }
+                        });
                     });
                 });
             });
-        });
+        }
 
         if !self.tabs.is_empty() {
             let mut tab_reorder: Option<(u64, usize)> = None;
@@ -1849,33 +1961,18 @@ impl eframe::App for PdfMateApp {
                     Some((view.current_page + 1, view.page_count)),
                     view.zoom,
                     !view.failed.is_empty(),
-                    &recent_files,
                     &mut view.search_input,
                     &search_status,
                 ),
-                _ => show_toolbar(
-                    ui,
-                    None,
-                    1.0,
-                    false,
-                    &recent_files,
-                    &mut dummy_search,
-                    &search_status,
-                ),
+                _ => show_toolbar(ui, None, 1.0, false, &mut dummy_search, &search_status),
             };
-            open_clicked = action.open;
             zoom_in = action.zoom_in;
             zoom_out = action.zoom_out;
             fit_width = action.fit_width;
             retry_failed = action.retry_failed;
             toggle_toc = action.toggle_toc;
-            open_recent = action.open_recent;
-            clear_recent = action.clear_recent;
-            remove_missing_recent = action.remove_missing_recent;
-            search_submit = action.search_submit;
             search_prev = action.search_prev;
             search_next = action.search_next;
-            print_clicked = action.print;
 
             let cmd_i = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::I));
             if cmd_i
@@ -2009,7 +2106,7 @@ impl eframe::App for PdfMateApp {
             }
         }
 
-        if search_submit || search_next || search_prev {
+        if search_next || search_prev {
             if let Some(view) = self.active_doc_mut() {
                 let input = view.search_input.clone();
                 if input.trim().is_empty() {
