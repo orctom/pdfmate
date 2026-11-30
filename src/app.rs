@@ -13,6 +13,7 @@ use crate::state::{
 };
 use crate::task::protocol::{Command, RenderKey, WorkerEvent};
 use crate::task::worker::{spawn_worker, WorkerHandle};
+use crate::ui::icons::{self, Icon};
 use crate::ui::scroll::{page_y_offsets, total_height};
 use crate::ui::toolbar::show_bottom_bar;
 use crate::ui::viewport::visible_page_range;
@@ -1825,17 +1826,16 @@ impl eframe::App for PdfMateApp {
         if show_in_app_menu {
             egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
                 egui::menu::bar(ui, |ui| {
-                    ui.menu_button("📁", |ui| {
+                    ui.menu_button("文件", |ui| {
                         if ui
-                            .add(egui::Button::new("📂"))
-                            .on_hover_text("打开...")
+                            .add(egui::Button::new("打开..."))
                             .on_hover_cursor(egui::CursorIcon::Default)
                             .clicked()
                         {
                             open_clicked = true;
                             ui.close_menu();
                         }
-                        ui.menu_button("🕘", |ui| {
+                        ui.menu_button("最近文件", |ui| {
                             if recent_files.is_empty() {
                                 ui.label("无最近文件");
                             } else {
@@ -1861,8 +1861,7 @@ impl eframe::App for PdfMateApp {
                                 }
                                 ui.separator();
                                 if ui
-                                    .add(egui::Button::new("🧹"))
-                                    .on_hover_text("移除缺失文件")
+                                    .add(egui::Button::new("移除缺失文件"))
                                     .on_hover_cursor(egui::CursorIcon::Default)
                                     .clicked()
                                 {
@@ -1870,8 +1869,7 @@ impl eframe::App for PdfMateApp {
                                     ui.close_menu();
                                 }
                                 if ui
-                                    .add(egui::Button::new("🗑"))
-                                    .on_hover_text("清空最近文件")
+                                    .add(egui::Button::new("清空最近文件"))
                                     .on_hover_cursor(egui::CursorIcon::Default)
                                     .clicked()
                                 {
@@ -1886,8 +1884,7 @@ impl eframe::App for PdfMateApp {
                             Some(TabState::Ready(_))
                         );
                         if ui
-                            .add_enabled(has_doc, egui::Button::new("🖨"))
-                            .on_hover_text("打印...")
+                            .add_enabled(has_doc, egui::Button::new("打印..."))
                             .on_hover_cursor(egui::CursorIcon::Default)
                             .clicked()
                         {
@@ -1895,8 +1892,7 @@ impl eframe::App for PdfMateApp {
                             ui.close_menu();
                         }
                         if ui
-                            .add_enabled(has_doc, egui::Button::new("ℹ"))
-                            .on_hover_text("属性...")
+                            .add_enabled(has_doc, egui::Button::new("属性..."))
                             .on_hover_cursor(egui::CursorIcon::Default)
                             .clicked()
                         {
@@ -1905,8 +1901,7 @@ impl eframe::App for PdfMateApp {
                         }
                         let has_tab = self.active_tab_id.is_some();
                         if ui
-                            .add_enabled(has_tab, egui::Button::new("✕"))
-                            .on_hover_text("关闭标签页")
+                            .add_enabled(has_tab, egui::Button::new("关闭标签页"))
                             .on_hover_cursor(egui::CursorIcon::Default)
                             .clicked()
                         {
@@ -1917,8 +1912,7 @@ impl eframe::App for PdfMateApp {
                         }
                         ui.separator();
                         if ui
-                            .add(egui::Button::new("⏻"))
-                            .on_hover_text("退出")
+                            .add(egui::Button::new("退出"))
                             .on_hover_cursor(egui::CursorIcon::Default)
                             .clicked()
                         {
@@ -1987,10 +1981,12 @@ impl eframe::App for PdfMateApp {
                                     )
                                     .on_hover_text(&full)
                                     .on_hover_cursor(egui::CursorIcon::Default);
-                                    let close_resp = ui
-                                        .small_button("×")
-                                        .on_hover_cursor(egui::CursorIcon::Default)
-                                        .on_hover_text("关闭");
+                                    let close_resp = icons::sized_icon_button(
+                                        ui,
+                                        Icon::Close,
+                                        egui::vec2(20.0, 18.0),
+                                        "关闭",
+                                    );
                                     close_rect = close_resp.rect;
                                     if close_resp.clicked() {
                                         close_tab_id = Some(id);
@@ -2415,9 +2411,24 @@ impl eframe::App for PdfMateApp {
                             _ => None,
                         })
                         .unwrap_or(false);
-                    let btn = ui
-                        .add_sized([32.0, 32.0], egui::SelectableLabel::new(toc_active, "☰"))
-                        .on_hover_text("大纲");
+                    let (rail_rect, btn) =
+                        ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::click());
+                    let rail_style = ui.style().interact(&btn);
+                    let rail_fill = if toc_active {
+                        ui.visuals().selection.bg_fill
+                    } else if btn.hovered() {
+                        rail_style.weak_bg_fill
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    ui.painter().rect_filled(rail_rect, 4.0, rail_fill);
+                    icons::draw(
+                        ui.painter(),
+                        Icon::Menu,
+                        rail_rect,
+                        rail_style.fg_stroke.color,
+                    );
+                    let btn = btn.on_hover_text("大纲");
                     if btn.clicked() {
                         let now_visible = if let Some(view) = self.active_doc_mut() {
                             view.toc_visible = !view.toc_visible;
@@ -2613,12 +2624,7 @@ fn render_properties_modal(ctx: &egui::Context, view: &mut DocView) {
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui
-                    .add(egui::Button::new("✕"))
-                    .on_hover_text("关闭")
-                    .on_hover_cursor(egui::CursorIcon::Default)
-                    .clicked()
-                {
+                if icons::icon_button(ui, Icon::Close, "关闭").clicked() {
                     close_clicked = true;
                 }
             });
@@ -2794,11 +2800,12 @@ fn render_toc_node(
 
     ui.horizontal(|ui| {
         if has_children {
-            let icon = if is_expanded { "▾" } else { "▸" };
-            if ui
-                .small_button(icon)
-                .on_hover_cursor(egui::CursorIcon::Default)
-                .clicked()
+            let icon = if is_expanded {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            };
+            if icons::sized_icon_button(ui, icon, egui::vec2(20.0, 18.0), "展开/折叠").clicked()
             {
                 if is_expanded {
                     expanded.remove(&node.id);
@@ -2852,238 +2859,258 @@ fn render_doc(
             && (0.0..=viewport.width()).contains(&cursor_x)
         {
             let ratio = view.zoom / anchor.old_zoom;
-            let scroll_id = ui.make_persistent_id(egui::Id::new(("doc_scroll", tab_id)));
-            let mut state = egui::scroll_area::State::load(ui.ctx(), scroll_id).unwrap_or_default();
-            state.offset.y = anchored_scroll_y(state.offset.y, cursor_y, ratio);
-            state.offset.x = anchored_scroll_y(state.offset.x, cursor_x, ratio);
-            state.store(ui.ctx(), scroll_id);
+            let v_id = ui.make_persistent_id(egui::Id::new(("doc_scroll_v", tab_id)));
+            let h_id = ui.make_persistent_id(egui::Id::new(("doc_scroll_h", tab_id)));
+            let mut v_state = egui::scroll_area::State::load(ui.ctx(), v_id).unwrap_or_default();
+            v_state.offset.y = anchored_scroll_y(v_state.offset.y, cursor_y, ratio);
+            v_state.store(ui.ctx(), v_id);
+            let mut h_state = egui::scroll_area::State::load(ui.ctx(), h_id).unwrap_or_default();
+            h_state.offset.x = anchored_scroll_y(h_state.offset.x, cursor_x, ratio).max(0.0);
+            h_state.store(ui.ctx(), h_id);
         }
     }
 
     let mut fatal: Option<String> = None;
-    egui::ScrollArea::both()
-        .id_source(("doc_scroll", tab_id))
+    // Horizontal panning without a visible scrollbar: pages wider than the
+    // viewport can still be panned with wheel/trackpad, but no horizontal bar
+    // is drawn and nothing scrolls when pages fit. The vertical area is the
+    // inner one so `scroll_to_rect` keeps driving vertical jumps.
+    egui::ScrollArea::horizontal()
+        .id_source(("doc_scroll_h", tab_id))
         .animated(false)
         .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .show(ui, |ui| {
-            let zoom = view.zoom;
-            let page_gap = PAGE_GAP_PT * zoom;
-            let page_heights_screen: Vec<f32> =
-                view.page_sizes_pt.iter().map(|(_, h)| h * zoom).collect();
-            let tops = page_y_offsets(&page_heights_screen, page_gap);
-            let total_h = total_height(&page_heights_screen, page_gap);
+            egui::ScrollArea::vertical()
+                .id_source(("doc_scroll_v", tab_id))
+                .animated(false)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    fatal = render_doc_content(ui, view, dark_pages);
+                });
+        });
+    fatal
+}
 
-            // Grow the content beyond the viewport when pages are wider than
-            // the screen so a horizontal scrollbar appears.
-            let max_page_w = view
-                .page_sizes_pt
-                .iter()
-                .map(|(w, _)| w * zoom)
-                .fold(0.0f32, f32::max);
-            let content_w = ui.available_width().max(max_page_w + 40.0);
+fn render_doc_content(ui: &mut egui::Ui, view: &mut DocView, dark_pages: bool) -> Option<String> {
+    let mut fatal: Option<String> = None;
+    {
+        let zoom = view.zoom;
+        let page_gap = PAGE_GAP_PT * zoom;
+        let page_heights_screen: Vec<f32> =
+            view.page_sizes_pt.iter().map(|(_, h)| h * zoom).collect();
+        let tops = page_y_offsets(&page_heights_screen, page_gap);
+        let total_h = total_height(&page_heights_screen, page_gap);
 
-            let (rect, response) = ui.allocate_exact_size(
-                Vec2::new(content_w, total_h.max(1.0)),
-                Sense::click_and_drag(),
-            );
+        // Grow the content beyond the viewport only when pages actually
+        // overflow, so nothing scrolls horizontally when pages fit.
+        let max_page_w = view
+            .page_sizes_pt
+            .iter()
+            .map(|(w, _)| w * zoom)
+            .fold(0.0f32, f32::max);
+        let avail_w = ui.available_width();
+        let content_w = if max_page_w > avail_w {
+            max_page_w + 40.0
+        } else {
+            avail_w
+        };
 
-            // Text selection interactions
-            let pointer_pos = response
-                .interact_pointer_pos()
-                .or_else(|| ui.ctx().pointer_hover_pos());
-            let primary_down = ui.input(|i| i.pointer.primary_down());
-            let primary_released = ui.input(|i| i.pointer.primary_released());
-            let primary_pressed =
-                ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
-            let double_clicked = response.double_clicked();
-            let triple_clicked = response.triple_clicked();
+        let (rect, response) = ui.allocate_exact_size(
+            Vec2::new(content_w, total_h.max(1.0)),
+            Sense::click_and_drag(),
+        );
 
-            if let Some(pos) = pointer_pos {
-                // Find page under pointer
-                let mut hit_page: Option<(usize, Rect)> = None;
-                for page_index in 0..view.page_count.min(tops.len()) {
-                    let h = page_heights_screen[page_index];
-                    let w = view.page_sizes_pt[page_index].0 * zoom;
-                    let x = rect.left() + ((rect.width() - w) / 2.0).max(0.0);
-                    let y = rect.top() + tops[page_index];
-                    let page_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
-                    if page_rect.contains(pos) {
-                        hit_page = Some((page_index, page_rect));
-                        break;
-                    }
+        // Text selection interactions
+        let pointer_pos = response
+            .interact_pointer_pos()
+            .or_else(|| ui.ctx().pointer_hover_pos());
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+        let primary_released = ui.input(|i| i.pointer.primary_released());
+        let primary_pressed = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
+        let double_clicked = response.double_clicked();
+        let triple_clicked = response.triple_clicked();
+
+        if let Some(pos) = pointer_pos {
+            // Find page under pointer
+            let mut hit_page: Option<(usize, Rect)> = None;
+            for page_index in 0..view.page_count.min(tops.len()) {
+                let h = page_heights_screen[page_index];
+                let w = view.page_sizes_pt[page_index].0 * zoom;
+                let x = rect.left() + ((rect.width() - w) / 2.0).max(0.0);
+                let y = rect.top() + tops[page_index];
+                let page_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+                if page_rect.contains(pos) {
+                    hit_page = Some((page_index, page_rect));
+                    break;
+                }
+            }
+
+            if let Some((page_index, page_rect)) = hit_page {
+                let bounds = view.page_bounds_pt.get(page_index).copied().unwrap_or((
+                    0.0,
+                    0.0,
+                    view.page_sizes_pt[page_index].0,
+                    view.page_sizes_pt[page_index].1,
+                ));
+                let page_x = (pos.x - page_rect.left()) / zoom + bounds.0;
+                let page_y = (pos.y - page_rect.top()) / zoom + bounds.1;
+
+                request_page_links_if_needed(view, page_index);
+                let link_hit = view
+                    .link_cache
+                    .get(&page_index)
+                    .and_then(|links| hit_test_link(links, page_x, page_y));
+                if link_hit.is_some() {
+                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Default);
+                } else {
+                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Text);
                 }
 
-                if let Some((page_index, page_rect)) = hit_page {
-                    let bounds = view.page_bounds_pt.get(page_index).copied().unwrap_or((
-                        0.0,
-                        0.0,
-                        view.page_sizes_pt[page_index].0,
-                        view.page_sizes_pt[page_index].1,
-                    ));
-                    let page_x = (pos.x - page_rect.left()) / zoom + bounds.0;
-                    let page_y = (pos.y - page_rect.top()) / zoom + bounds.1;
-
-                    request_page_links_if_needed(view, page_index);
-                    let link_hit = view
-                        .link_cache
-                        .get(&page_index)
-                        .and_then(|links| hit_test_link(links, page_x, page_y));
-                    if link_hit.is_some() {
-                        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Default);
-                    } else {
-                        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Text);
-                    }
-
-                    if primary_pressed || double_clicked || triple_clicked {
-                        request_page_text_if_needed(view, page_index);
-                        if triple_clicked || double_clicked {
-                            view.pending_link = None;
-                            if let Some(page_text) = view.text_cache.get(&page_index).cloned() {
-                                if let Some(hit) = hit_test_page_text(&page_text, page_x, page_y) {
-                                    if triple_clicked {
-                                        if let Some((s, e)) = select_line_at(&page_text, hit) {
-                                            view.selection = Some(SelectionState {
-                                                anchor: s,
-                                                focus: e,
-                                                selecting: false,
-                                            });
-                                        }
-                                    } else if let Some((s, e)) = select_word_at(&page_text, hit) {
+                if primary_pressed || double_clicked || triple_clicked {
+                    request_page_text_if_needed(view, page_index);
+                    if triple_clicked || double_clicked {
+                        view.pending_link = None;
+                        if let Some(page_text) = view.text_cache.get(&page_index).cloned() {
+                            if let Some(hit) = hit_test_page_text(&page_text, page_x, page_y) {
+                                if triple_clicked {
+                                    if let Some((s, e)) = select_line_at(&page_text, hit) {
                                         view.selection = Some(SelectionState {
                                             anchor: s,
                                             focus: e,
                                             selecting: false,
                                         });
                                     }
+                                } else if let Some((s, e)) = select_word_at(&page_text, hit) {
+                                    view.selection = Some(SelectionState {
+                                        anchor: s,
+                                        focus: e,
+                                        selecting: false,
+                                    });
                                 }
                             }
-                        } else if let Some(link_index) = link_hit {
-                            view.pending_link = Some(PendingLink {
-                                page_index,
-                                link_index,
-                                press_pos: pos,
+                        }
+                    } else if let Some(link_index) = link_hit {
+                        view.pending_link = Some(PendingLink {
+                            page_index,
+                            link_index,
+                            press_pos: pos,
+                        });
+                    } else if let Some(page_text) = view.text_cache.get(&page_index).cloned() {
+                        if let Some(hit) = hit_test_page_text(&page_text, page_x, page_y) {
+                            view.selection = Some(SelectionState {
+                                anchor: hit.clone(),
+                                focus: hit,
+                                selecting: true,
                             });
-                        } else if let Some(page_text) = view.text_cache.get(&page_index).cloned() {
-                            if let Some(hit) = hit_test_page_text(&page_text, page_x, page_y) {
-                                view.selection = Some(SelectionState {
-                                    anchor: hit.clone(),
-                                    focus: hit,
-                                    selecting: true,
-                                });
-                            } else {
-                                view.selection = None;
-                            }
                         } else {
                             view.selection = None;
                         }
-                    } else if response.dragged() && primary_down {
-                        if let Some(pending) = view.pending_link {
-                            if should_cancel_link_click(pending.press_pos, pos, 5.0) {
-                                let press_page = pending.page_index;
-                                view.pending_link = None;
-                                request_page_text_if_needed(view, press_page);
-                                if let Some(page_text) = view.text_cache.get(&press_page).cloned() {
-                                    let pbounds = view
-                                        .page_bounds_pt
-                                        .get(press_page)
-                                        .copied()
-                                        .unwrap_or((0.0, 0.0, 0.0, 0.0));
-                                    let mut p_rect = None;
-                                    if press_page < view.page_count.min(tops.len()) {
-                                        let ph = page_heights_screen[press_page];
-                                        let pw = view.page_sizes_pt[press_page].0 * zoom;
-                                        let px = rect.left() + ((rect.width() - pw) / 2.0).max(0.0);
-                                        let py = rect.top() + tops[press_page];
-                                        p_rect = Some(Rect::from_min_size(
-                                            Pos2::new(px, py),
-                                            Vec2::new(pw, ph),
-                                        ));
-                                    }
-                                    if let Some(pr) = p_rect {
-                                        let ppx =
-                                            (pending.press_pos.x - pr.left()) / zoom + pbounds.0;
-                                        let ppy =
-                                            (pending.press_pos.y - pr.top()) / zoom + pbounds.1;
-                                        if let Some(anchor) =
-                                            hit_test_page_text(&page_text, ppx, ppy)
-                                        {
-                                            view.selection = Some(SelectionState {
-                                                anchor: anchor.clone(),
-                                                focus: anchor,
-                                                selecting: true,
-                                            });
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        let selecting = view
-                            .selection
-                            .as_ref()
-                            .map(|s| s.selecting)
-                            .unwrap_or(false);
-                        if selecting {
-                            request_page_text_if_needed(view, page_index);
-                            if let Some(page_text) = view.text_cache.get(&page_index).cloned() {
-                                if let Some(hit) = hit_test_page_text(&page_text, page_x, page_y) {
-                                    if let Some(sel) = view.selection.as_mut() {
-                                        if sel.selecting {
-                                            sel.focus = hit;
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                    } else {
+                        view.selection = None;
                     }
-                } else if primary_pressed {
-                    view.selection = None;
-                    view.pending_link = None;
-                }
-            }
-
-            if primary_released {
-                if let Some(pending) = view.pending_link.take() {
-                    if let Some(pos) = pointer_pos {
-                        if !should_cancel_link_click(pending.press_pos, pos, 5.0) {
-                            let same_link = if pending.page_index < view.page_count.min(tops.len())
-                            {
-                                let ph = page_heights_screen[pending.page_index];
-                                let pw = view.page_sizes_pt[pending.page_index].0 * zoom;
-                                let px = rect.left() + ((rect.width() - pw) / 2.0).max(0.0);
-                                let py = rect.top() + tops[pending.page_index];
-                                let pr = Rect::from_min_size(Pos2::new(px, py), Vec2::new(pw, ph));
+                } else if response.dragged() && primary_down {
+                    if let Some(pending) = view.pending_link {
+                        if should_cancel_link_click(pending.press_pos, pos, 5.0) {
+                            let press_page = pending.page_index;
+                            view.pending_link = None;
+                            request_page_text_if_needed(view, press_page);
+                            if let Some(page_text) = view.text_cache.get(&press_page).cloned() {
                                 let pbounds = view
                                     .page_bounds_pt
-                                    .get(pending.page_index)
+                                    .get(press_page)
                                     .copied()
                                     .unwrap_or((0.0, 0.0, 0.0, 0.0));
-                                let rpx = (pos.x - pr.left()) / zoom + pbounds.0;
-                                let rpy = (pos.y - pr.top()) / zoom + pbounds.1;
-                                view.link_cache
-                                    .get(&pending.page_index)
-                                    .and_then(|links| hit_test_link(links, rpx, rpy))
-                                    == Some(pending.link_index)
-                            } else {
-                                false
-                            };
-                            if same_link {
-                                if let Some(links) = view.link_cache.get(&pending.page_index) {
-                                    if let Some(link) = links.get(pending.link_index) {
-                                        match classify_link_target(link) {
-                                            LinkTarget::InternalPage(p) => {
-                                                view.scroll_to_page = Some(p);
-                                                view.pending_scroll_y = None;
-                                            }
-                                            LinkTarget::ExternalUri(uri) => {
-                                                if let Err(e) = open_external_uri(&uri) {
-                                                    view.status_notice =
-                                                        Some(format!("Failed to open link: {e}"));
-                                                }
-                                            }
-                                            LinkTarget::Unsupported => {
+                                let mut p_rect = None;
+                                if press_page < view.page_count.min(tops.len()) {
+                                    let ph = page_heights_screen[press_page];
+                                    let pw = view.page_sizes_pt[press_page].0 * zoom;
+                                    let px = rect.left() + ((rect.width() - pw) / 2.0).max(0.0);
+                                    let py = rect.top() + tops[press_page];
+                                    p_rect = Some(Rect::from_min_size(
+                                        Pos2::new(px, py),
+                                        Vec2::new(pw, ph),
+                                    ));
+                                }
+                                if let Some(pr) = p_rect {
+                                    let ppx = (pending.press_pos.x - pr.left()) / zoom + pbounds.0;
+                                    let ppy = (pending.press_pos.y - pr.top()) / zoom + pbounds.1;
+                                    if let Some(anchor) = hit_test_page_text(&page_text, ppx, ppy) {
+                                        view.selection = Some(SelectionState {
+                                            anchor: anchor.clone(),
+                                            focus: anchor,
+                                            selecting: true,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let selecting = view
+                        .selection
+                        .as_ref()
+                        .map(|s| s.selecting)
+                        .unwrap_or(false);
+                    if selecting {
+                        request_page_text_if_needed(view, page_index);
+                        if let Some(page_text) = view.text_cache.get(&page_index).cloned() {
+                            if let Some(hit) = hit_test_page_text(&page_text, page_x, page_y) {
+                                if let Some(sel) = view.selection.as_mut() {
+                                    if sel.selecting {
+                                        sel.focus = hit;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if primary_pressed {
+                view.selection = None;
+                view.pending_link = None;
+            }
+        }
+
+        if primary_released {
+            if let Some(pending) = view.pending_link.take() {
+                if let Some(pos) = pointer_pos {
+                    if !should_cancel_link_click(pending.press_pos, pos, 5.0) {
+                        let same_link = if pending.page_index < view.page_count.min(tops.len()) {
+                            let ph = page_heights_screen[pending.page_index];
+                            let pw = view.page_sizes_pt[pending.page_index].0 * zoom;
+                            let px = rect.left() + ((rect.width() - pw) / 2.0).max(0.0);
+                            let py = rect.top() + tops[pending.page_index];
+                            let pr = Rect::from_min_size(Pos2::new(px, py), Vec2::new(pw, ph));
+                            let pbounds = view
+                                .page_bounds_pt
+                                .get(pending.page_index)
+                                .copied()
+                                .unwrap_or((0.0, 0.0, 0.0, 0.0));
+                            let rpx = (pos.x - pr.left()) / zoom + pbounds.0;
+                            let rpy = (pos.y - pr.top()) / zoom + pbounds.1;
+                            view.link_cache
+                                .get(&pending.page_index)
+                                .and_then(|links| hit_test_link(links, rpx, rpy))
+                                == Some(pending.link_index)
+                        } else {
+                            false
+                        };
+                        if same_link {
+                            if let Some(links) = view.link_cache.get(&pending.page_index) {
+                                if let Some(link) = links.get(pending.link_index) {
+                                    match classify_link_target(link) {
+                                        LinkTarget::InternalPage(p) => {
+                                            view.scroll_to_page = Some(p);
+                                            view.pending_scroll_y = None;
+                                        }
+                                        LinkTarget::ExternalUri(uri) => {
+                                            if let Err(e) = open_external_uri(&uri) {
                                                 view.status_notice =
-                                                    Some("Link target unsupported".to_string());
+                                                    Some(format!("Failed to open link: {e}"));
                                             }
+                                        }
+                                        LinkTarget::Unsupported => {
+                                            view.status_notice =
+                                                Some("Link target unsupported".to_string());
                                         }
                                     }
                                 }
@@ -3091,275 +3118,268 @@ fn render_doc(
                         }
                     }
                 }
-                if let Some(sel) = view.selection.as_mut() {
-                    sel.selecting = false;
-                }
             }
-            if let Some(y) = view.pending_scroll_y.take() {
+            if let Some(sel) = view.selection.as_mut() {
+                sel.selecting = false;
+            }
+        }
+        if let Some(y) = view.pending_scroll_y.take() {
+            let target_rect = Rect::from_min_size(
+                Pos2::new(rect.left(), rect.top() + y.max(0.0)),
+                Vec2::new(rect.width(), 1.0),
+            );
+            ui.scroll_to_rect(target_rect, Some(egui::Align::TOP));
+            view.scroll_to_page = None;
+        } else if let Some(target_page) = view.scroll_to_page.take() {
+            if target_page < tops.len() {
+                let top = tops[target_page];
+                let h = page_heights_screen[target_page];
                 let target_rect = Rect::from_min_size(
-                    Pos2::new(rect.left(), rect.top() + y.max(0.0)),
-                    Vec2::new(rect.width(), 1.0),
+                    Pos2::new(rect.left(), rect.top() + top),
+                    Vec2::new(rect.width(), h),
                 );
                 ui.scroll_to_rect(target_rect, Some(egui::Align::TOP));
-                view.scroll_to_page = None;
-            } else if let Some(target_page) = view.scroll_to_page.take() {
-                if target_page < tops.len() {
-                    let top = tops[target_page];
-                    let h = page_heights_screen[target_page];
-                    let target_rect = Rect::from_min_size(
-                        Pos2::new(rect.left(), rect.top() + top),
-                        Vec2::new(rect.width(), h),
-                    );
-                    ui.scroll_to_rect(target_rect, Some(egui::Align::TOP));
-                }
             }
-            let scroll_offset = ui.clip_rect().top() - rect.top();
-            let viewport_h = ui.clip_rect().height();
-            view.last_scroll_y = scroll_offset.max(0.0);
+        }
+        let scroll_offset = ui.clip_rect().top() - rect.top();
+        let viewport_h = ui.clip_rect().height();
+        view.last_scroll_y = scroll_offset.max(0.0);
 
-            let Some(range) = visible_page_range(
-                &tops,
-                &page_heights_screen,
-                scroll_offset.max(0.0),
-                viewport_h,
-                PREFETCH_PAGES,
-            ) else {
-                return;
+        let Some(range) = visible_page_range(
+            &tops,
+            &page_heights_screen,
+            scroll_offset.max(0.0),
+            viewport_h,
+            PREFETCH_PAGES,
+        ) else {
+            return fatal;
+        };
+
+        let mut current_page = *range.start();
+        let center_y = scroll_offset.max(0.0) + viewport_h / 2.0;
+        let mut best_dist = f32::INFINITY;
+
+        for page_index in range.clone() {
+            let top = tops[page_index];
+            let h = page_heights_screen[page_index];
+            let mid = top + h / 2.0;
+            let dist = (mid - center_y).abs();
+            if dist < best_dist {
+                best_dist = dist;
+                current_page = page_index;
+            }
+        }
+        view.current_page = current_page;
+
+        // Dispatch render requests for visible+prefetch pages
+        let target_bucket = view.render_zoom_bucket;
+        let mut want: Vec<usize> = range.clone().collect();
+        want.sort_by_key(|&p| {
+            let top = tops[p];
+            let h = page_heights_screen[p];
+            let mid = top + h / 2.0;
+            (mid - center_y).abs() as i32
+        });
+
+        for page_index in want {
+            let key = RenderKey {
+                page_index,
+                scale_bucket: target_bucket,
+            };
+            if view.cache.contains(&key)
+                || view.inflight.contains(&key)
+                || view.failed.contains(&key)
+            {
+                continue;
+            }
+            view.inflight.insert(key);
+            if view
+                .worker
+                .cmd_tx
+                .send(Command::Render {
+                    key,
+                    request_id: view.request_id,
+                    pixels_per_point: ui.ctx().pixels_per_point(),
+                })
+                .is_err()
+            {
+                view.inflight.remove(&key);
+                fatal = Some("worker disconnected; please reopen the document".to_string());
+                break;
+            }
+        }
+
+        // Draw visible pages
+        for page_index in range {
+            let key = RenderKey {
+                page_index,
+                scale_bucket: target_bucket,
+            };
+            let page_w_pt = view.page_sizes_pt[page_index].0;
+            let w = page_w_pt * zoom;
+            let h = page_heights_screen[page_index];
+            let x = rect.left() + ((rect.width() - w) / 2.0).max(0.0);
+            let y = rect.top() + tops[page_index];
+            let page_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+
+            let mut drew = false;
+            let draw_key = if view.cache.contains(&key) {
+                Some(key)
+            } else {
+                view.cache
+                    .iter()
+                    .filter(|(k, _)| k.page_index == page_index)
+                    .min_by_key(|(k, _)| (k.scale_bucket as i32 - target_bucket as i32).abs())
+                    .map(|(k, _)| *k)
             };
 
-            let mut current_page = *range.start();
-            let center_y = scroll_offset.max(0.0) + viewport_h / 2.0;
-            let mut best_dist = f32::INFINITY;
-
-            for page_index in range.clone() {
-                let top = tops[page_index];
-                let h = page_heights_screen[page_index];
-                let mid = top + h / 2.0;
-                let dist = (mid - center_y).abs();
-                if dist < best_dist {
-                    best_dist = dist;
-                    current_page = page_index;
-                }
-            }
-            view.current_page = current_page;
-
-            // Dispatch render requests for visible+prefetch pages
-            let target_bucket = view.render_zoom_bucket;
-            let mut want: Vec<usize> = range.clone().collect();
-            want.sort_by_key(|&p| {
-                let top = tops[p];
-                let h = page_heights_screen[p];
-                let mid = top + h / 2.0;
-                (mid - center_y).abs() as i32
-            });
-
-            for page_index in want {
-                let key = RenderKey {
-                    page_index,
-                    scale_bucket: target_bucket,
-                };
-                if view.cache.contains(&key)
-                    || view.inflight.contains(&key)
-                    || view.failed.contains(&key)
-                {
-                    continue;
-                }
-                view.inflight.insert(key);
-                if view
-                    .worker
-                    .cmd_tx
-                    .send(Command::Render {
-                        key,
-                        request_id: view.request_id,
-                        pixels_per_point: ui.ctx().pixels_per_point(),
-                    })
-                    .is_err()
-                {
-                    view.inflight.remove(&key);
-                    fatal = Some("worker disconnected; please reopen the document".to_string());
-                    break;
-                }
-            }
-
-            // Draw visible pages
-            for page_index in range {
-                let key = RenderKey {
-                    page_index,
-                    scale_bucket: target_bucket,
-                };
-                let page_w_pt = view.page_sizes_pt[page_index].0;
-                let w = page_w_pt * zoom;
-                let h = page_heights_screen[page_index];
-                let x = rect.left() + ((rect.width() - w) / 2.0).max(0.0);
-                let y = rect.top() + tops[page_index];
-                let page_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
-
-                let mut drew = false;
-                let draw_key = if view.cache.contains(&key) {
-                    Some(key)
-                } else {
-                    view.cache
-                        .iter()
-                        .filter(|(k, _)| k.page_index == page_index)
-                        .min_by_key(|(k, _)| (k.scale_bucket as i32 - target_bucket as i32).abs())
-                        .map(|(k, _)| *k)
-                };
-
-                if let Some(k) = draw_key {
-                    if let Some(cached) = view.cache.get_mut(&k) {
-                        if cached.texture.is_none() {
-                            let rgba = if dark_pages {
-                                let mut buf = cached.rgba.clone();
-                                apply_dark_pages_to_rgba(&mut buf);
-                                buf
-                            } else {
-                                cached.rgba.clone()
-                            };
-                            let image = ColorImage::from_rgba_unmultiplied(
-                                [cached.width as usize, cached.height as usize],
-                                &rgba,
-                            );
-                            let tex = ui.ctx().load_texture(
-                                format!("page-{}-{}", k.page_index, k.scale_bucket),
-                                image,
-                                TextureOptions::LINEAR,
-                            );
-                            cached.texture = Some(tex);
-                        }
-                        if let Some(tex) = &cached.texture {
-                            ui.painter().image(
-                                tex.id(),
-                                page_rect,
-                                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                                Color32::WHITE,
-                            );
-                            drew = true;
-                        }
-                    }
-                }
-
-                if !drew {
-                    ui.painter()
-                        .rect_filled(page_rect, 2.0, Color32::from_gray(40));
-                    ui.painter().rect_stroke(
-                        page_rect,
-                        2.0,
-                        Stroke::new(1.0, Color32::from_gray(80)),
-                    );
-                    let label = if view.failed.contains(&key) {
-                        format!("Failed to render page {}", page_index + 1)
-                    } else {
-                        format!("Loading page {}...", page_index + 1)
-                    };
-                    ui.painter().text(
-                        page_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        label,
-                        egui::FontId::proportional(16.0),
-                        Color32::LIGHT_GRAY,
-                    );
-                }
-
-                if let Some(matches) = view.matches_by_page.get(&page_index) {
-                    let current_on_page = view
-                        .current_match
-                        .and_then(|ci| view.global_matches.get(ci).copied())
-                        .filter(|(p, _)| *p == page_index)
-                        .map(|(_, i)| i);
-                    let bounds = view.page_bounds_pt.get(page_index).copied().unwrap_or((
-                        0.0,
-                        0.0,
-                        page_w_pt,
-                        view.page_sizes_pt[page_index].1,
-                    ));
-                    for (i, r) in matches.iter().enumerate() {
-                        let rect = map_search_rect_to_screen(*r, bounds, page_rect, zoom);
-                        let is_current = current_on_page == Some(i);
-                        let fill = if is_current {
-                            Color32::from_rgba_unmultiplied(255, 140, 0, 110)
+            if let Some(k) = draw_key {
+                if let Some(cached) = view.cache.get_mut(&k) {
+                    if cached.texture.is_none() {
+                        let rgba = if dark_pages {
+                            let mut buf = cached.rgba.clone();
+                            apply_dark_pages_to_rgba(&mut buf);
+                            buf
                         } else {
-                            Color32::from_rgba_unmultiplied(255, 230, 0, 60)
+                            cached.rgba.clone()
                         };
-                        ui.painter().rect_filled(rect, 0.0, fill);
-                        if is_current {
-                            ui.painter().rect_stroke(
-                                rect,
-                                0.0,
-                                Stroke::new(1.0, Color32::from_rgb(200, 100, 0)),
-                            );
-                        }
+                        let image = ColorImage::from_rgba_unmultiplied(
+                            [cached.width as usize, cached.height as usize],
+                            &rgba,
+                        );
+                        let tex = ui.ctx().load_texture(
+                            format!("page-{}-{}", k.page_index, k.scale_bucket),
+                            image,
+                            TextureOptions::LINEAR,
+                        );
+                        cached.texture = Some(tex);
+                    }
+                    if let Some(tex) = &cached.texture {
+                        ui.painter().image(
+                            tex.id(),
+                            page_rect,
+                            Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                        drew = true;
                     }
                 }
+            }
 
-                if let Some(sel) = &view.selection {
-                    let (start, end) = ordered_text_pos(sel.anchor.clone(), sel.focus.clone());
-                    if page_index >= start.page && page_index <= end.page {
-                        if let Some(page_text) = view.text_cache.get(&page_index) {
-                            let bounds = view.page_bounds_pt.get(page_index).copied().unwrap_or((
-                                0.0,
-                                0.0,
-                                page_w_pt,
-                                view.page_sizes_pt[page_index].1,
-                            ));
-                            let mut rects = Vec::new();
-                            for (bi, block) in page_text.blocks.iter().enumerate() {
-                                for (li, line) in block.lines.iter().enumerate() {
-                                    for (ci, ch) in line.chars.iter().enumerate() {
-                                        let pos = TextPos {
-                                            page: page_index,
-                                            block: bi,
-                                            line: li,
-                                            char: ci,
-                                        };
-                                        let pos_end = TextPos {
-                                            page: page_index,
-                                            block: bi,
-                                            line: li,
-                                            char: ci + 1,
-                                        };
-                                        if pos_end <= start || pos >= end {
-                                            continue;
-                                        }
-                                        rects.push(map_search_rect_to_screen(
-                                            crate::task::protocol::SearchRect {
-                                                x0: ch.bbox.0,
-                                                y0: ch.bbox.1,
-                                                x1: ch.bbox.2,
-                                                y1: ch.bbox.3,
-                                            },
-                                            bounds,
-                                            page_rect,
-                                            zoom,
-                                        ));
+            if !drew {
+                ui.painter()
+                    .rect_filled(page_rect, 2.0, Color32::from_gray(40));
+                ui.painter()
+                    .rect_stroke(page_rect, 2.0, Stroke::new(1.0, Color32::from_gray(80)));
+                let label = if view.failed.contains(&key) {
+                    format!("Failed to render page {}", page_index + 1)
+                } else {
+                    format!("Loading page {}...", page_index + 1)
+                };
+                ui.painter().text(
+                    page_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    egui::FontId::proportional(16.0),
+                    Color32::LIGHT_GRAY,
+                );
+            }
+
+            if let Some(matches) = view.matches_by_page.get(&page_index) {
+                let current_on_page = view
+                    .current_match
+                    .and_then(|ci| view.global_matches.get(ci).copied())
+                    .filter(|(p, _)| *p == page_index)
+                    .map(|(_, i)| i);
+                let bounds = view.page_bounds_pt.get(page_index).copied().unwrap_or((
+                    0.0,
+                    0.0,
+                    page_w_pt,
+                    view.page_sizes_pt[page_index].1,
+                ));
+                for (i, r) in matches.iter().enumerate() {
+                    let rect = map_search_rect_to_screen(*r, bounds, page_rect, zoom);
+                    let is_current = current_on_page == Some(i);
+                    let fill = if is_current {
+                        Color32::from_rgba_unmultiplied(255, 140, 0, 110)
+                    } else {
+                        Color32::from_rgba_unmultiplied(255, 230, 0, 60)
+                    };
+                    ui.painter().rect_filled(rect, 0.0, fill);
+                    if is_current {
+                        ui.painter().rect_stroke(
+                            rect,
+                            0.0,
+                            Stroke::new(1.0, Color32::from_rgb(200, 100, 0)),
+                        );
+                    }
+                }
+            }
+
+            if let Some(sel) = &view.selection {
+                let (start, end) = ordered_text_pos(sel.anchor.clone(), sel.focus.clone());
+                if page_index >= start.page && page_index <= end.page {
+                    if let Some(page_text) = view.text_cache.get(&page_index) {
+                        let bounds = view.page_bounds_pt.get(page_index).copied().unwrap_or((
+                            0.0,
+                            0.0,
+                            page_w_pt,
+                            view.page_sizes_pt[page_index].1,
+                        ));
+                        let mut rects = Vec::new();
+                        for (bi, block) in page_text.blocks.iter().enumerate() {
+                            for (li, line) in block.lines.iter().enumerate() {
+                                for (ci, ch) in line.chars.iter().enumerate() {
+                                    let pos = TextPos {
+                                        page: page_index,
+                                        block: bi,
+                                        line: li,
+                                        char: ci,
+                                    };
+                                    let pos_end = TextPos {
+                                        page: page_index,
+                                        block: bi,
+                                        line: li,
+                                        char: ci + 1,
+                                    };
+                                    if pos_end <= start || pos >= end {
+                                        continue;
                                     }
+                                    rects.push(map_search_rect_to_screen(
+                                        crate::task::protocol::SearchRect {
+                                            x0: ch.bbox.0,
+                                            y0: ch.bbox.1,
+                                            x1: ch.bbox.2,
+                                            y1: ch.bbox.3,
+                                        },
+                                        bounds,
+                                        page_rect,
+                                        zoom,
+                                    ));
                                 }
                             }
-                            for r in merge_selection_rects(rects) {
-                                ui.painter().rect_filled(
-                                    r,
-                                    0.0,
-                                    Color32::from_rgba_unmultiplied(80, 140, 255, 80),
-                                );
-                            }
+                        }
+                        for r in merge_selection_rects(rects) {
+                            ui.painter().rect_filled(
+                                r,
+                                0.0,
+                                Color32::from_rgba_unmultiplied(80, 140, 255, 80),
+                            );
                         }
                     }
                 }
             }
+        }
 
-            if let Some(text) = selected_text_for_view(view) {
-                response.context_menu(|ui| {
-                    if ui
-                        .add(egui::Button::new("📋"))
-                        .on_hover_text("复制")
-                        .on_hover_cursor(egui::CursorIcon::Default)
-                        .clicked()
-                    {
-                        ui.ctx().copy_text(text.clone());
-                        ui.close_menu();
-                    }
-                });
-            }
-        });
+        if let Some(text) = selected_text_for_view(view) {
+            response.context_menu(|ui| {
+                if ui.button("复制").clicked() {
+                    ui.ctx().copy_text(text.clone());
+                    ui.close_menu();
+                }
+            });
+        }
+    }
     fatal
 }
 

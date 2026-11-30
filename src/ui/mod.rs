@@ -1,3 +1,4 @@
+pub mod icons;
 #[cfg(target_os = "macos")]
 pub mod macos_menu;
 pub mod scroll;

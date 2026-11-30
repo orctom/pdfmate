@@ -1,4 +1,5 @@
 use crate::state::ThemePreference;
+use crate::ui::icons::{self, Icon};
 use eframe::egui;
 
 pub struct BottomBarAction {
@@ -16,10 +17,8 @@ pub struct BottomBarAction {
     pub theme_selected: Option<ThemePreference>,
 }
 
-fn icon_btn(ui: &mut egui::Ui, icon: &str, tooltip: &str) -> egui::Response {
-    ui.add(egui::Button::new(icon))
-        .on_hover_text(tooltip)
-        .on_hover_cursor(egui::CursorIcon::Default)
+fn icon_btn(ui: &mut egui::Ui, icon: Icon, tooltip: &str) -> egui::Response {
+    icons::icon_button(ui, icon, tooltip)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -80,10 +79,10 @@ pub fn show_bottom_bar(
         // Right side: zoom controls + search (right-aligned)
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // Search: next/prev buttons at rightmost, search box left of them (fix 3)
-            if icon_btn(ui, "▼", "下一条").clicked() {
+            if icon_btn(ui, Icon::ChevronDown, "下一条").clicked() {
                 action.search_next = true;
             }
-            if icon_btn(ui, "▲", "上一条").clicked() {
+            if icon_btn(ui, Icon::ChevronUp, "上一条").clicked() {
                 action.search_prev = true;
             }
             let response = ui.add(
@@ -105,17 +104,17 @@ pub fn show_bottom_bar(
 
             ui.add_space(16.0);
 
-            if has_failed && icon_btn(ui, "⟳", "重试失败页").clicked() {
+            if has_failed && icon_btn(ui, Icon::Retry, "重试失败页").clicked() {
                 action.retry_failed = true;
             }
-            if icon_btn(ui, "⤢", "适应宽度").clicked() {
+            if icon_btn(ui, Icon::FitWidth, "适应宽度").clicked() {
                 action.fit_width = true;
             }
-            if icon_btn(ui, "＋", "放大").clicked() {
+            if icon_btn(ui, Icon::ZoomIn, "放大").clicked() {
                 action.zoom_in = true;
             }
             ui.label(format!("{:.0}%", zoom * 100.0));
-            if icon_btn(ui, "－", "缩小").clicked() {
+            if icon_btn(ui, Icon::ZoomOut, "缩小").clicked() {
                 action.zoom_out = true;
             }
         });
@@ -131,30 +130,18 @@ pub fn show_bottom_bar(
         .show(ui.ctx(), |ui| {
             ui.horizontal(|ui| {
                 if let Some((current, total_pages)) = page_info {
-                    if icon_btn(ui, "⏮", "第一页").clicked() {
+                    if icon_btn(ui, Icon::FirstPage, "第一页").clicked() {
                         action.first_page = true;
                     }
-                    if icon_btn(ui, "◀", "上一页").clicked() {
+                    if icon_btn(ui, Icon::PrevPage, "上一页").clicked() {
                         action.prev_page = true;
                     }
 
-                    let dark = ui.visuals().dark_mode;
-                    let old_extreme_bg = ui.visuals().extreme_bg_color;
-                    let old_text = ui.visuals().override_text_color;
-                    if dark {
-                        ui.visuals_mut().extreme_bg_color = egui::Color32::from_rgb(255, 245, 200);
-                        ui.visuals_mut().override_text_color =
-                            Some(egui::Color32::from_rgb(30, 30, 30));
-                    }
                     let resp = ui.add(
                         egui::TextEdit::singleline(page_input)
                             .desired_width(56.0)
                             .horizontal_align(egui::Align::Center),
                     );
-                    if dark {
-                        ui.visuals_mut().extreme_bg_color = old_extreme_bg;
-                        ui.visuals_mut().override_text_color = old_text;
-                    }
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         if let Ok(p) = page_input.trim().parse::<usize>() {
                             if p >= 1 && p <= total_pages {
@@ -170,10 +157,10 @@ pub fn show_bottom_bar(
                     }
                     ui.label(format!("/ {total_pages}"));
 
-                    if icon_btn(ui, "▶", "下一页").clicked() {
+                    if icon_btn(ui, Icon::NextPage, "下一页").clicked() {
                         action.next_page = true;
                     }
-                    if icon_btn(ui, "⏭", "最后一页").clicked() {
+                    if icon_btn(ui, Icon::LastPage, "最后一页").clicked() {
                         action.last_page = true;
                     }
                 } else {
