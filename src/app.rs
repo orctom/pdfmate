@@ -118,14 +118,12 @@ fn dedupe_paths(paths: &[String]) -> Vec<PathBuf> {
 
 fn restored_tabs(paths: &[String], active_path: Option<&str>) -> (Vec<Tab>, Option<usize>) {
     let mut tabs = Vec::new();
-    let mut next_id = 1u64;
-    for p in dedupe_paths(paths) {
+    for (next_id, p) in (1u64..).zip(dedupe_paths(paths)) {
         tabs.push(Tab {
             id: next_id,
             path: p,
             state: TabState::Pending,
         });
-        next_id += 1;
     }
     let active_idx = active_path
         .and_then(|ap| {
