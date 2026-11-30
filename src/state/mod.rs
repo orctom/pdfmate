@@ -21,8 +21,6 @@ pub struct AppStateData {
     pub reading_states: HashMap<String, ReadingState>,
     #[serde(default)]
     pub theme: ThemePreference,
-    #[serde(default)]
-    pub dark_pages_override: Option<bool>,
 }
 
 impl Default for AppStateData {
@@ -32,7 +30,6 @@ impl Default for AppStateData {
             recent_files: Vec::new(),
             reading_states: HashMap::new(),
             theme: ThemePreference::System,
-            dark_pages_override: None,
         }
     }
 }
@@ -238,19 +235,5 @@ mod tests {
         .unwrap();
         let loaded = load_state(&path);
         assert_eq!(loaded.theme, ThemePreference::System);
-        assert_eq!(loaded.dark_pages_override, None);
-    }
-
-    #[test]
-    fn dark_pages_override_roundtrips() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("state.json");
-        let state = AppStateData {
-            dark_pages_override: Some(true),
-            ..AppStateData::default()
-        };
-        save_state(&path, &state).unwrap();
-        let loaded = load_state(&path);
-        assert_eq!(loaded.dark_pages_override, Some(true));
     }
 }

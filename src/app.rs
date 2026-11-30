@@ -1274,38 +1274,32 @@ mod tests {
     }
 
     #[test]
-    fn effective_dark_pages_follows_theme_and_override() {
+    fn effective_dark_pages_follows_theme() {
         assert!(effective_dark_pages(
             ThemePreference::Dark,
-            Some(eframe::Theme::Dark),
-            None
+            Some(eframe::Theme::Light)
         ));
         assert!(!effective_dark_pages(
             ThemePreference::Light,
-            Some(eframe::Theme::Light),
-            None
-        ));
-        assert!(!effective_dark_pages(
-            ThemePreference::Dark,
-            Some(eframe::Theme::Dark),
-            Some(false)
+            Some(eframe::Theme::Dark)
         ));
         assert!(effective_dark_pages(
-            ThemePreference::Light,
-            Some(eframe::Theme::Light),
-            Some(true)
+            ThemePreference::System,
+            Some(eframe::Theme::Dark)
         ));
     }
 
     #[test]
-    fn dark_pages_mapping_inverts_white_and_preserves_alpha() {
+    fn dark_pages_mapping_uses_dark_gray_background() {
         let mut rgba = vec![255, 255, 255, 200, 0, 0, 0, 128];
         apply_dark_pages_to_rgba(&mut rgba);
-        // white -> dark (invert+hue rotate keeps grayscale)
-        assert!(rgba[0] < 10 && rgba[1] < 10 && rgba[2] < 10);
+        // white -> dark gray (not pure black)
+        assert!(rgba[0] >= 30 && rgba[0] <= 60);
+        assert!(rgba[1] >= 30 && rgba[1] <= 60);
+        assert!(rgba[2] >= 30 && rgba[2] <= 60);
         assert_eq!(rgba[3], 200);
-        // black -> light
-        assert!(rgba[4] > 245 && rgba[5] > 245 && rgba[6] > 245);
+        // black -> light text
+        assert!(rgba[4] >= 210 && rgba[5] >= 210 && rgba[6] >= 210);
         assert_eq!(rgba[7], 128);
     }
 }
@@ -1439,17 +1433,6 @@ impl eframe::App for PdfMateApp {
                             }
                         }
                     });
-                    ui.separator();
-                    let effective = effective_dark_pages(
-                        self.app_state.theme,
-                        frame.info().system_theme,
-                        self.app_state.dark_pages_override,
-                    );
-                    if ui.selectable_label(effective, "Darken PDF Pages").clicked() {
-                        self.app_state.dark_pages_override = Some(!effective);
-                        self.persist_app_state();
-                        ui.close_menu();
-                    }
                 });
             });
         });
@@ -1729,11 +1712,7 @@ impl eframe::App for PdfMateApp {
             }
         }
 
-        let dark_pages = effective_dark_pages(
-            self.app_state.theme,
-            frame.info().system_theme,
-            self.app_state.dark_pages_override,
-        );
+        let dark_pages = effective_dark_pages(self.app_state.theme, frame.info().system_theme);
         if self.last_dark_pages_effective != Some(dark_pages) {
             if let AppState::Ready(view) = &mut self.state {
                 for (_, cached) in view.cache.iter_mut() {
@@ -1902,30 +1881,26 @@ fn apply_theme_preference(
     }
 }
 
-fn effective_dark_pages(
-    theme_pref: ThemePreference,
-    system_theme: Option<eframe::Theme>,
-    dark_pages_override: Option<bool>,
-) -> bool {
-    dark_pages_override.unwrap_or_else(|| effective_dark_mode(theme_pref, system_theme))
+fn effective_dark_pages(theme_pref: ThemePreference, system_theme: Option<eframe::Theme>) -> bool {
+    effective_dark_mode(theme_pref, system_theme)
 }
 
 fn apply_dark_pages_to_rgba(rgba: &mut [u8]) {
+    const DARK_FLOOR: f32 = 40.0 / 255.0;
+    const LIGHT_CEIL: f32 = 230.0 / 255.0;
     for px in rgba.chunks_exact_mut(4) {
         // invert
-        let mut r = 255u8.saturating_sub(px[0]);
-        let mut g = 255u8.saturating_sub(px[1]);
-        let mut b = 255u8.saturating_sub(px[2]);
-        // hue rotate 180deg
+        let r = 255u8.saturating_sub(px[0]);
+        let g = 255u8.saturating_sub(px[1]);
+        let b = 255u8.saturating_sub(px[2]);
+        // hue rotate 180deg and remap luminance to dark-gray range
         let (h, s, l) = rgb_to_hsl(r, g, b);
         let h = (h + 0.5) % 1.0;
+        let l = DARK_FLOOR + l * (LIGHT_CEIL - DARK_FLOOR);
         let (nr, ng, nb) = hsl_to_rgb(h, s, l);
-        r = nr;
-        g = ng;
-        b = nb;
-        px[0] = r;
-        px[1] = g;
-        px[2] = b;
+        px[0] = nr;
+        px[1] = ng;
+        px[2] = nb;
         // alpha unchanged
     }
 }
