@@ -459,12 +459,13 @@ fn merge_selection_rects(mut rects: Vec<egui::Rect>) -> Vec<egui::Rect> {
 /// changes color: the highlight is composited as a mask texture that is
 /// transparent over glyph (dark) pixels and opaque highlight over background
 /// (light) pixels, so the text color itself is never altered.
-fn paint_selection_mask(
+fn paint_line_selection_mask(
     ui: &mut egui::Ui,
     cached: &CachedBitmap,
     page_rect: egui::Rect,
-    rects: &[egui::Rect],
-) -> Option<(TextureHandle, egui::Rect)> {
+    line_rect: egui::Rect,
+    dark_pages: bool,
+) -> Option<TextureHandle> {
     if cached.width == 0
         || cached.height == 0
         || page_rect.width() <= 0.0
@@ -475,42 +476,28 @@ fn paint_selection_mask(
     let scale_x = cached.width as f32 / page_rect.width();
     let scale_y = cached.height as f32 / page_rect.height();
 
-    // Screen-space bounding box, snapped to whole logical pixels so the mask
-    // edges stay stable while the selection grows.
-    let mut bbox = rects[0];
-    for r in &rects[1..] {
-        bbox = bbox.union(*r);
-    }
-    let bx0 = bbox.left().floor();
-    let by0 = bbox.top().floor();
-    let bx1 = bbox.right().ceil();
-    let by1 = bbox.bottom().ceil();
+    // Screen-space rect snapped to whole logical pixels so the mask edges are
+    // stable for a given line rect.
+    let bx0 = line_rect.left().floor();
+    let by0 = line_rect.top().floor();
+    let bx1 = line_rect.right().ceil();
+    let by1 = line_rect.bottom().ceil();
     let w = (bx1 - bx0) as usize;
     let h = (by1 - by0) as usize;
     if w == 0 || h == 0 {
         return None;
     }
 
-    // Per-pixel coverage within the bounding box (screen space).
-    let mut mask = vec![false; w * h];
-    for r in rects {
-        let rx0 = ((r.left() - bx0) as i32).clamp(0, w as i32) as usize;
-        let ry0 = ((r.top() - by0) as i32).clamp(0, h as i32) as usize;
-        let rx1 = ((r.right() - bx0).ceil() as i32).clamp(0, w as i32) as usize;
-        let ry1 = ((r.bottom() - by0).ceil() as i32).clamp(0, h as i32) as usize;
-        for y in ry0..ry1 {
-            let row = y * w;
-            for x in rx0..rx1 {
-                mask[row + x] = true;
-            }
-        }
-    }
-
-    // Opaque light-blue highlight over light (background) pixels only; each
-    // screen pixel is classified against the page bitmap, so glyph pixels stay
-    // fully transparent and the text color is never altered.
-    const HIGHLIGHT: Color32 = Color32::from_rgb(168, 203, 255);
+    // Opaque highlight over background pixels only; each screen pixel is
+    // classified against the page bitmap, so glyph pixels stay fully
+    // transparent and the text color is never altered.
     const BG_THRESHOLD: u32 = 3 * 200;
+    let highlight = if dark_pages {
+        // 夜间模式：页面背景已被压暗（约 rgb(40)），用深灰色高亮，与背景和浅色文字都拉开差距。
+        Color32::from_rgb(85, 90, 100)
+    } else {
+        Color32::from_rgb(168, 203, 255)
+    };
     let mut pixels = vec![0u8; w * h * 4];
     let stride = cached.width as usize * 4;
     for yi in 0..h {
@@ -519,9 +506,6 @@ fn paint_selection_mask(
             .floor()
             .clamp(0.0, cached.height as f32 - 1.0) as usize;
         for xi in 0..w {
-            if !mask[yi * w + xi] {
-                continue;
-            }
             let screen_x = bx0 + xi as f32 + 0.5;
             let bx = ((screen_x - page_rect.left()) * scale_x)
                 .floor()
@@ -531,9 +515,9 @@ fn paint_selection_mask(
                 cached.rgba[src] as u32 + cached.rgba[src + 1] as u32 + cached.rgba[src + 2] as u32;
             if lum >= BG_THRESHOLD {
                 let dst = (yi * w + xi) * 4;
-                pixels[dst] = HIGHLIGHT.r();
-                pixels[dst + 1] = HIGHLIGHT.g();
-                pixels[dst + 2] = HIGHLIGHT.b();
+                pixels[dst] = highlight.r();
+                pixels[dst + 1] = highlight.g();
+                pixels[dst + 2] = highlight.b();
                 pixels[dst + 3] = 255;
             }
         }
@@ -543,11 +527,7 @@ fn paint_selection_mask(
     let tex = ui
         .ctx()
         .load_texture("selection-highlight", image, TextureOptions::NEAREST);
-    let screen_bbox = Rect::from_min_max(
-        Pos2::new(bx0, by0),
-        Pos2::new(bx0 + w as f32, by0 + h as f32),
-    );
-    Some((tex, screen_bbox))
+    Some(tex)
 }
 
 fn request_page_text_if_needed(view: &mut DocView, page_index: usize) {
@@ -570,20 +550,10 @@ struct ZoomAnchor {
     old_zoom: f32,
 }
 
-/// Cached selection highlight texture so static selections don't rebuild
-/// their pixel mask every frame.
-#[derive(Clone)]
-struct SelectionMaskCache {
-    page: usize,
-    start: TextPos,
-    end: TextPos,
-    zoom_bits: u32,
-    key: RenderKey,
-    /// Top-left of the mask relative to the page rect, so the highlight
-    /// follows the page while scrolling.
-    bbox_offset: egui::Vec2,
-    texture: TextureHandle,
-}
+/// Per-line selection highlight textures, keyed by page + exact line rect, so
+/// extending/shrinking the selection only re-renders the changed line and the
+/// rest of the highlight stays perfectly static (no whole-block jitter).
+type SelectionLineMasks = HashMap<(usize, [u32; 4]), TextureHandle>;
 
 #[derive(Clone, Copy, PartialEq)]
 enum TabShortcut {
@@ -614,7 +584,10 @@ struct DocView {
     scroll_to_page: Option<usize>,
     pending_scroll_y: Option<f32>,
     zoom_anchor: Option<ZoomAnchor>,
-    selection_mask: Option<SelectionMaskCache>,
+    selection_line_masks: SelectionLineMasks,
+    /// (zoom bits, dark_pages) the line masks were built for; they are
+    /// invalidated when either changes.
+    selection_line_masks_state: (u32, bool),
     last_scroll_y: f32,
     search_input: String,
     active_query: Option<String>,
@@ -958,7 +931,8 @@ impl PdfMateApp {
                                         scroll_to_page: None,
                                         pending_scroll_y: None,
                                         zoom_anchor: None,
-                                        selection_mask: None,
+                                        selection_line_masks: HashMap::new(),
+                                        selection_line_masks_state: (0, false),
                                         last_scroll_y: 0.0,
                                         search_input: String::new(),
                                         active_query: None,
@@ -3061,7 +3035,12 @@ fn render_doc_content(
 ) -> Option<String> {
     let mut fatal: Option<String> = None;
     if view.selection.is_none() {
-        view.selection_mask = None;
+        view.selection_line_masks.clear();
+    }
+    let zoom_bits = view.zoom.to_bits();
+    if view.selection_line_masks_state != (zoom_bits, dark_pages) {
+        view.selection_line_masks.clear();
+        view.selection_line_masks_state = (zoom_bits, dark_pages);
     }
     {
         let zoom = view.zoom;
@@ -3393,7 +3372,6 @@ fn render_doc_content(
 
             let mut drew = false;
             let mut drawn_key: Option<RenderKey> = None;
-            let mut selection_rects: Vec<Rect> = Vec::new();
             let draw_key = if view.cache.contains(&key) {
                 Some(key)
             } else {
@@ -3492,8 +3470,13 @@ fn render_doc_content(
                 }
             }
 
-            if let Some(sel) = &view.selection {
-                let (start, end) = ordered_text_pos(sel.anchor.clone(), sel.focus.clone());
+            // Copy the ordered selection range out of `view` so the mutable
+            // line-mask cache can be updated below while iterating rects.
+            let sel_range = view
+                .selection
+                .as_ref()
+                .map(|sel| ordered_text_pos(sel.anchor.clone(), sel.focus.clone()));
+            if let Some((start, end)) = sel_range {
                 if page_index >= start.page && page_index <= end.page {
                     if let Some(page_text) = view.text_cache.get(&page_index) {
                         let bounds = view.page_bounds_pt.get(page_index).copied().unwrap_or((
@@ -3535,53 +3518,41 @@ fn render_doc_content(
                                 }
                             }
                         }
-                        for r in merge_selection_rects(rects) {
-                            // Highlight only the background behind the glyphs
-                            // (see paint_selection_mask) instead of tinting a
-                            // translucent veil over the text itself.
-                            selection_rects.push(r);
-                        }
-                        if !selection_rects.is_empty() {
-                            if let Some(dk) = drawn_key {
-                                let zoom_bits = view.zoom.to_bits();
-                                let cached_mask = view.selection_mask.take();
-                                let reusable = cached_mask.as_ref().is_some_and(|c| {
-                                    c.page == page_index
-                                        && c.start == start
-                                        && c.end == end
-                                        && c.zoom_bits == zoom_bits
-                                        && c.key == dk
-                                });
-                                if reusable {
-                                    view.selection_mask = cached_mask;
-                                    if let Some(c) = &view.selection_mask {
-                                        let mask_rect = Rect::from_min_size(
-                                            page_rect.min + c.bbox_offset,
-                                            c.texture.size_vec2(),
-                                        );
+                        // Highlight only the background behind the glyphs (see
+                        // paint_line_selection_mask) instead of tinting a
+                        // translucent veil over the text itself. Each line's
+                        // mask is cached separately: extending/shrinking the
+                        // selection re-renders only the changed line, so the
+                        // rest of the highlight never jitters.
+                        for line_rect in merge_selection_rects(rects) {
+                            let key = (
+                                page_index,
+                                [
+                                    line_rect.min.x.to_bits(),
+                                    line_rect.min.y.to_bits(),
+                                    line_rect.max.x.to_bits(),
+                                    line_rect.max.y.to_bits(),
+                                ],
+                            );
+                            if let Some(tex) = view.selection_line_masks.get(&key) {
+                                ui.painter().image(
+                                    tex.id(),
+                                    line_rect,
+                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                            } else if let Some(dk) = drawn_key {
+                                if let Some(cached) = view.cache.get(&dk) {
+                                    if let Some(tex) = paint_line_selection_mask(
+                                        ui, cached, page_rect, line_rect, dark_pages,
+                                    ) {
                                         ui.painter().image(
-                                            c.texture.id(),
-                                            mask_rect,
+                                            tex.id(),
+                                            line_rect,
                                             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                                             Color32::WHITE,
                                         );
-                                    }
-                                } else if let Some(cached) = view.cache.get(&dk) {
-                                    if let Some((texture, bbox_screen)) = paint_selection_mask(
-                                        ui,
-                                        cached,
-                                        page_rect,
-                                        &selection_rects,
-                                    ) {
-                                        view.selection_mask = Some(SelectionMaskCache {
-                                            page: page_index,
-                                            start: start.clone(),
-                                            end: end.clone(),
-                                            zoom_bits,
-                                            key: dk,
-                                            bbox_offset: bbox_screen.min - page_rect.min,
-                                            texture,
-                                        });
+                                        view.selection_line_masks.insert(key, tex);
                                     }
                                 }
                             }
