@@ -221,8 +221,10 @@ pub fn draw(painter: &egui::Painter, icon: Icon, rect: egui::Rect, color: egui::
             let r_in = 0.267 * s;
             let tip = points[0];
             let inner_tip = (tip.y - inner_center.y).atan2(tip.x - inner_center.x);
-            let a0 = inner_tip;
-            let a1 = std::f32::consts::TAU - inner_tip;
+            // Walk the inner arc back from the lower tip to the upper tip so
+            // the outline is a single continuous loop.
+            let a0 = std::f32::consts::TAU - inner_tip;
+            let a1 = inner_tip;
             for i in 0..=steps {
                 let t = i as f32 / steps as f32;
                 let angle = a0 + (a1 - a0) * t;

@@ -465,72 +465,68 @@ fn paint_selection_mask(
     page_rect: egui::Rect,
     rects: &[egui::Rect],
 ) -> Option<(TextureHandle, egui::Rect)> {
-    let bw = cached.width as f32;
-    let bh = cached.height as f32;
-    if bw <= 0.0 || bh <= 0.0 || page_rect.width() <= 0.0 || page_rect.height() <= 0.0 {
+    if cached.width == 0
+        || cached.height == 0
+        || page_rect.width() <= 0.0
+        || page_rect.height() <= 0.0
+    {
         return None;
     }
-    let scale_x = bw / page_rect.width();
-    let scale_y = bh / page_rect.height();
+    let scale_x = cached.width as f32 / page_rect.width();
+    let scale_y = cached.height as f32 / page_rect.height();
 
-    // Map the screen-space rects into bitmap pixel space (clamped).
-    let mut pixel_rects: Vec<egui::Rect> = Vec::new();
-    for r in rects {
-        let x0 = ((r.left() - page_rect.left()) * scale_x).floor().max(0.0);
-        let y0 = ((r.top() - page_rect.top()) * scale_y).floor().max(0.0);
-        let x1 = ((r.right() - page_rect.left()) * scale_x).ceil().min(bw);
-        let y1 = ((r.bottom() - page_rect.top()) * scale_y).ceil().min(bh);
-        if x1 > x0 && y1 > y0 {
-            pixel_rects.push(egui::Rect::from_min_max(
-                egui::pos2(x0, y0),
-                egui::pos2(x1, y1),
-            ));
-        }
-    }
-    if pixel_rects.is_empty() {
-        return None;
-    }
-
-    let mut bbox = pixel_rects[0];
-    for r in &pixel_rects[1..] {
+    // Screen-space bounding box, snapped to whole logical pixels so the mask
+    // edges stay stable while the selection grows.
+    let mut bbox = rects[0];
+    for r in &rects[1..] {
         bbox = bbox.union(*r);
     }
-    let x0 = bbox.left() as usize;
-    let y0 = bbox.top() as usize;
-    let x1 = (bbox.right() as usize).min(cached.width as usize);
-    let y1 = (bbox.bottom() as usize).min(cached.height as usize);
-    let w = x1.saturating_sub(x0);
-    let h = y1.saturating_sub(y0);
+    let bx0 = bbox.left().floor();
+    let by0 = bbox.top().floor();
+    let bx1 = bbox.right().ceil();
+    let by1 = bbox.bottom().ceil();
+    let w = (bx1 - bx0) as usize;
+    let h = (by1 - by0) as usize;
     if w == 0 || h == 0 {
         return None;
     }
 
-    // Per-pixel coverage within the bounding box.
+    // Per-pixel coverage within the bounding box (screen space).
     let mut mask = vec![false; w * h];
-    for r in &pixel_rects {
-        let rx0 = (r.left() as usize).max(x0);
-        let ry0 = (r.top() as usize).max(y0);
-        let rx1 = (r.right() as usize).min(x1);
-        let ry1 = (r.bottom() as usize).min(y1);
+    for r in rects {
+        let rx0 = ((r.left() - bx0) as i32).clamp(0, w as i32) as usize;
+        let ry0 = ((r.top() - by0) as i32).clamp(0, h as i32) as usize;
+        let rx1 = ((r.right() - bx0).ceil() as i32).clamp(0, w as i32) as usize;
+        let ry1 = ((r.bottom() - by0).ceil() as i32).clamp(0, h as i32) as usize;
         for y in ry0..ry1 {
-            let row = (y - y0) * w;
+            let row = y * w;
             for x in rx0..rx1 {
-                mask[row + (x - x0)] = true;
+                mask[row + x] = true;
             }
         }
     }
 
-    // Opaque light-blue highlight over light (background) pixels only.
+    // Opaque light-blue highlight over light (background) pixels only; each
+    // screen pixel is classified against the page bitmap, so glyph pixels stay
+    // fully transparent and the text color is never altered.
     const HIGHLIGHT: Color32 = Color32::from_rgb(168, 203, 255);
     const BG_THRESHOLD: u32 = 3 * 200;
     let mut pixels = vec![0u8; w * h * 4];
     let stride = cached.width as usize * 4;
     for yi in 0..h {
+        let screen_y = by0 + yi as f32 + 0.5;
+        let by = ((screen_y - page_rect.top()) * scale_y)
+            .floor()
+            .clamp(0.0, cached.height as f32 - 1.0) as usize;
         for xi in 0..w {
             if !mask[yi * w + xi] {
                 continue;
             }
-            let src = (y0 + yi) * stride + (x0 + xi) * 4;
+            let screen_x = bx0 + xi as f32 + 0.5;
+            let bx = ((screen_x - page_rect.left()) * scale_x)
+                .floor()
+                .clamp(0.0, cached.width as f32 - 1.0) as usize;
+            let src = by * stride + bx * 4;
             let lum =
                 cached.rgba[src] as u32 + cached.rgba[src + 1] as u32 + cached.rgba[src + 2] as u32;
             if lum >= BG_THRESHOLD {
@@ -548,14 +544,8 @@ fn paint_selection_mask(
         .ctx()
         .load_texture("selection-highlight", image, TextureOptions::NEAREST);
     let screen_bbox = Rect::from_min_max(
-        Pos2::new(
-            page_rect.left() + x0 as f32 / scale_x,
-            page_rect.top() + y0 as f32 / scale_y,
-        ),
-        Pos2::new(
-            page_rect.left() + x1 as f32 / scale_x,
-            page_rect.top() + y1 as f32 / scale_y,
-        ),
+        Pos2::new(bx0, by0),
+        Pos2::new(bx0 + w as f32, by0 + h as f32),
     );
     Some((tex, screen_bbox))
 }
@@ -589,7 +579,9 @@ struct SelectionMaskCache {
     end: TextPos,
     zoom_bits: u32,
     key: RenderKey,
-    bbox_screen: egui::Rect,
+    /// Top-left of the mask relative to the page rect, so the highlight
+    /// follows the page while scrolling.
+    bbox_offset: egui::Vec2,
     texture: TextureHandle,
 }
 
@@ -3563,9 +3555,13 @@ fn render_doc_content(
                                 if reusable {
                                     view.selection_mask = cached_mask;
                                     if let Some(c) = &view.selection_mask {
+                                        let mask_rect = Rect::from_min_size(
+                                            page_rect.min + c.bbox_offset,
+                                            c.texture.size_vec2(),
+                                        );
                                         ui.painter().image(
                                             c.texture.id(),
-                                            c.bbox_screen,
+                                            mask_rect,
                                             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                                             Color32::WHITE,
                                         );
@@ -3583,7 +3579,7 @@ fn render_doc_content(
                                             end: end.clone(),
                                             zoom_bits,
                                             key: dk,
-                                            bbox_screen,
+                                            bbox_offset: bbox_screen.min - page_rect.min,
                                             texture,
                                         });
                                     }
