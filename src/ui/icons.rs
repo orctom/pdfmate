@@ -245,13 +245,13 @@ pub fn draw(painter: &egui::Painter, icon: Icon, rect: egui::Rect, color: egui::
                 let t = i as f32 / steps as f32;
                 let x = -w + 2.0 * w * t;
                 let y = -bulge * (1.0 - (t * 2.0 - 1.0) * (t * 2.0 - 1.0));
-                points.push(egui::pos2(c.x + x * s, c.y + y * s));
+                points.push(egui::pos2(c.x + x, c.y + y));
             }
             for i in (0..=steps).rev() {
                 let t = i as f32 / steps as f32;
                 let x = -w + 2.0 * w * t;
                 let y = bulge * (1.0 - (t * 2.0 - 1.0) * (t * 2.0 - 1.0));
-                points.push(egui::pos2(c.x + x * s, c.y + y * s));
+                points.push(egui::pos2(c.x + x, c.y + y));
             }
             painter.add(Shape::Path(PathShape::line(points, stroke)));
             painter.circle_stroke(c, 0.09 * s, stroke);
