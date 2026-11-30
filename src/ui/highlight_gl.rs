@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 /// Full-screen quad in NDC (triangle strip), drawn into the callback viewport
 /// which egui_glow already set to the highlight rect.
-const QUAD: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0];
+const QUAD: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
 
 fn quad_bytes() -> &'static [u8] {
     // SAFETY: [f32; 8] is plain data.
@@ -173,6 +173,9 @@ unsafe fn draw(gl: &egui_glow::glow::Context, dark_pages: bool) {
         }
     }
     gl.draw_arrays(egui_glow::glow::TRIANGLE_STRIP, 0, 4);
+    if pipeline.vao.is_some() {
+        gl.bind_vertex_array(None);
+    }
 }
 
 /// Queue a GPU-drawn selection highlight for `rect`.
