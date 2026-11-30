@@ -474,6 +474,15 @@ struct ZoomAnchor {
     old_zoom: f32,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum TabShortcut {
+    None,
+    /// Switch to the Nth tab (0-based).
+    Index(usize),
+    Left,
+    Right,
+}
+
 struct DocView {
     path: PathBuf,
     page_count: usize,
@@ -770,6 +779,13 @@ impl PdfMateApp {
             self.start_loading_tab(tab_id);
         }
         self.persist_tabs_state();
+    }
+
+    fn switch_tab_index(&mut self, index: usize) {
+        let Some(tab_id) = self.tabs.get(index).map(|t| t.id) else {
+            return;
+        };
+        self.switch_to_tab(tab_id);
     }
 
     fn persist_app_state(&self) {
@@ -1262,6 +1278,16 @@ mod tests {
     #[test]
     fn zoom_anchor_clamps_at_top() {
         assert_eq!(anchored_scroll_y(10.0, 50.0, 0.5), 0.0);
+    }
+
+    #[test]
+    fn darken_color_reduces_lightness() {
+        let base = Color32::from_rgb(240, 240, 240);
+        let dark = darken_color(base, 0.08);
+        assert!(dark.r() < base.r());
+        assert!(dark.g() < base.g());
+        assert!(dark.b() < base.b());
+        assert_eq!(darken_color(Color32::BLACK, 0.08), Color32::BLACK);
     }
 
     #[test]
@@ -1942,35 +1968,64 @@ impl eframe::App for PdfMateApp {
                                 })
                                 .collect();
                             for (id, title, full, active) in tabs_snapshot {
-                                let text = if active {
-                                    egui::RichText::new(&title).strong()
-                                } else {
-                                    egui::RichText::new(&title)
-                                };
-                                egui::Frame::none()
-                                    .inner_margin(egui::Margin::symmetric(6.0, 2.0))
-                                    .rounding(4.0)
-                                    .fill(if active {
-                                        ui.visuals().selection.bg_fill
+                                let bar_fill = ui.visuals().panel_fill;
+
+                                // Reserve a paint slot so the chip background is
+                                // drawn behind the label and close button.
+                                let bg_idx = ui.painter().add(egui::Shape::Noop);
+                                let mut close_rect = egui::Rect::NOTHING;
+                                let inner = ui.horizontal(|ui| {
+                                    let text = if active {
+                                        egui::RichText::new(&title).strong()
                                     } else {
-                                        egui::Color32::TRANSPARENT
-                                    })
-                                    .show(ui, |ui| {
-                                        ui.add(
-                                            egui::Label::new(text)
-                                                .selectable(false)
-                                                .sense(egui::Sense::hover()),
-                                        )
-                                        .on_hover_text(&full)
-                                        .on_hover_cursor(egui::CursorIcon::Default);
-                                    });
-                                if ui
-                                    .small_button("×")
-                                    .on_hover_cursor(egui::CursorIcon::Default)
-                                    .on_hover_text("关闭")
-                                    .clicked()
-                                {
-                                    close_tab_id = Some(id);
+                                        egui::RichText::new(&title)
+                                    };
+                                    ui.add(
+                                        egui::Label::new(text)
+                                            .selectable(false)
+                                            .sense(egui::Sense::hover()),
+                                    )
+                                    .on_hover_text(&full)
+                                    .on_hover_cursor(egui::CursorIcon::Default);
+                                    let close_resp = ui
+                                        .small_button("×")
+                                        .on_hover_cursor(egui::CursorIcon::Default)
+                                        .on_hover_text("关闭");
+                                    close_rect = close_resp.rect;
+                                    if close_resp.clicked() {
+                                        close_tab_id = Some(id);
+                                    }
+                                });
+                                let chip_rect = inner.response.rect.expand2(egui::vec2(6.0, 2.0));
+                                // Click target excludes the close button so both
+                                // stay individually usable.
+                                let click_rect = egui::Rect::from_min_max(
+                                    egui::pos2(chip_rect.left(), chip_rect.top()),
+                                    egui::pos2(
+                                        close_rect.left().max(chip_rect.left()),
+                                        chip_rect.bottom(),
+                                    ),
+                                );
+                                let chip = ui.interact(
+                                    click_rect,
+                                    ui.id().with(("tab_chip", id)),
+                                    egui::Sense::click(),
+                                );
+                                let chip_fill = if active {
+                                    darken_color(bar_fill, 0.08)
+                                } else if chip.hovered() {
+                                    ui.visuals().widgets.hovered.bg_fill
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                };
+                                ui.painter().set(
+                                    bg_idx,
+                                    egui::Shape::Rect(egui::epaint::RectShape::filled(
+                                        chip_rect, 4.0, chip_fill,
+                                    )),
+                                );
+                                if chip.clicked() {
+                                    switch_tab = Some(id);
                                 }
                                 ui.separator();
                             }
@@ -2050,6 +2105,60 @@ impl eframe::App for PdfMateApp {
             if let Some(id) = self.active_tab_id {
                 self.close_tab(id);
             }
+        }
+
+        // Ctrl/Cmd + 1..9: switch to the Nth tab. Ctrl/Cmd + Left/Right:
+        // switch to the previous/next tab (not while typing in a text field).
+        let tab_shortcut = ctx.input(|i| {
+            let combo = i.modifiers.command || i.modifiers.ctrl;
+            if !combo {
+                return TabShortcut::None;
+            }
+            const NUMBER_KEYS: [(usize, egui::Key); 9] = [
+                (1, egui::Key::Num1),
+                (2, egui::Key::Num2),
+                (3, egui::Key::Num3),
+                (4, egui::Key::Num4),
+                (5, egui::Key::Num5),
+                (6, egui::Key::Num6),
+                (7, egui::Key::Num7),
+                (8, egui::Key::Num8),
+                (9, egui::Key::Num9),
+            ];
+            for (n, key) in NUMBER_KEYS {
+                if i.key_pressed(key) {
+                    return TabShortcut::Index(n - 1);
+                }
+            }
+            if i.key_pressed(egui::Key::ArrowLeft) {
+                TabShortcut::Left
+            } else if i.key_pressed(egui::Key::ArrowRight) {
+                TabShortcut::Right
+            } else {
+                TabShortcut::None
+            }
+        });
+        let typing = ctx.wants_keyboard_input();
+        match tab_shortcut {
+            TabShortcut::None => {}
+            TabShortcut::Index(index) => self.switch_tab_index(index),
+            TabShortcut::Left if !typing => {
+                let current = self
+                    .active_tab_id
+                    .and_then(|id| self.tabs.iter().position(|t| t.id == id));
+                if let Some(index) = current {
+                    self.switch_tab_index(index.saturating_sub(1));
+                }
+            }
+            TabShortcut::Right if !typing => {
+                let current = self
+                    .active_tab_id
+                    .and_then(|id| self.tabs.iter().position(|t| t.id == id));
+                if let Some(index) = current {
+                    self.switch_tab_index(index + 1);
+                }
+            }
+            _ => {}
         }
 
         let copy_pressed = ctx.input(|i| {
@@ -2574,6 +2683,13 @@ fn apply_dark_pages_to_rgba(rgba: &mut [u8]) {
         px[2] = nb;
         // alpha unchanged
     }
+}
+
+/// Darken a color by reducing its HSL lightness by `amount` (0.0..=1.0).
+fn darken_color(color: Color32, amount: f32) -> Color32 {
+    let (h, s, l) = rgb_to_hsl(color.r(), color.g(), color.b());
+    let (r, g, b) = hsl_to_rgb(h, s, (l - amount).max(0.0));
+    Color32::from_rgb(r, g, b)
 }
 
 fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
