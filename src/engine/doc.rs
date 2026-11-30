@@ -241,6 +241,56 @@ impl PdfDoc {
             blocks,
         })
     }
+
+    pub fn extract_page_links(
+        &self,
+        index: usize,
+    ) -> Result<Vec<crate::task::protocol::LinkAnnotation>, EngineError> {
+        if index >= self.page_count {
+            return Err(EngineError::PageOutOfRange {
+                page: index,
+                count: self.page_count,
+            });
+        }
+        let page = self
+            .doc
+            .load_page(index as i32)
+            .map_err(|e| EngineError::PageLoadFailed {
+                page: index,
+                message: e.to_string(),
+            })?;
+        let mut out = Vec::new();
+        let links = page.links().map_err(|e| EngineError::RenderFailed {
+            page: index,
+            message: format!("links failed: {e}"),
+        })?;
+        for link in links {
+            let b = link.bounds;
+            let bounds_pt = (
+                b.x0.min(b.x1),
+                b.y0.min(b.y1),
+                b.x0.max(b.x1),
+                b.y0.max(b.y1),
+            );
+            if bounds_pt.2 <= bounds_pt.0 || bounds_pt.3 <= bounds_pt.1 {
+                continue;
+            }
+            let target_page = {
+                let p = link.page as usize;
+                if p < self.page_count {
+                    Some(p)
+                } else {
+                    None
+                }
+            };
+            out.push(crate::task::protocol::LinkAnnotation {
+                bounds_pt,
+                target_page,
+                uri: link.uri,
+            });
+        }
+        Ok(out)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

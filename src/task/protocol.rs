@@ -41,6 +41,13 @@ pub struct PageText {
     pub blocks: Vec<TextBlock>,
 }
 
+#[derive(Debug, Clone)]
+pub struct LinkAnnotation {
+    pub bounds_pt: (f32, f32, f32, f32),
+    pub target_page: Option<usize>,
+    pub uri: String,
+}
+
 #[derive(Debug)]
 pub enum Command {
     Open(PathBuf),
@@ -57,6 +64,10 @@ pub enum Command {
         search_id: u64,
     },
     GetPageText {
+        page_index: usize,
+        request_id: u64,
+    },
+    GetPageLinks {
         page_index: usize,
         request_id: u64,
     },
@@ -108,6 +119,16 @@ pub enum WorkerEvent {
         text: PageText,
     },
     PageTextFailed {
+        request_id: u64,
+        page_index: usize,
+        message: String,
+    },
+    PageLinksReady {
+        request_id: u64,
+        page_index: usize,
+        links: Vec<LinkAnnotation>,
+    },
+    PageLinksFailed {
         request_id: u64,
         page_index: usize,
         message: String,

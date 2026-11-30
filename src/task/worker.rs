@@ -285,6 +285,36 @@ fn handle_command(
             }
             LoopControl::Continue
         }
+        Command::GetPageLinks {
+            page_index,
+            request_id,
+        } => {
+            let Some(doc) = doc.as_ref() else {
+                let _ = event_tx.send(WorkerEvent::PageLinksFailed {
+                    request_id,
+                    page_index,
+                    message: "no document open".to_string(),
+                });
+                return LoopControl::Continue;
+            };
+            match doc.extract_page_links(page_index) {
+                Ok(links) => {
+                    let _ = event_tx.send(WorkerEvent::PageLinksReady {
+                        request_id,
+                        page_index,
+                        links,
+                    });
+                }
+                Err(e) => {
+                    let _ = event_tx.send(WorkerEvent::PageLinksFailed {
+                        request_id,
+                        page_index,
+                        message: e.to_string(),
+                    });
+                }
+            }
+            LoopControl::Continue
+        }
         Command::Close => {
             *active_search = None;
             LoopControl::Stop
@@ -523,6 +553,45 @@ mod tests {
             .map(|c| c.ch.as_str())
             .collect();
         assert!(all.contains("Search"));
+        let _ = worker.cmd_tx.send(Command::Close);
+    }
+
+    #[test]
+    fn worker_get_page_links_returns_ready() {
+        let worker = spawn_worker();
+        worker
+            .cmd_tx
+            .send(Command::Open("tests/fixtures/search_text.pdf".into()))
+            .unwrap();
+        for _ in 0..200 {
+            if let Ok(WorkerEvent::Opened { .. }) =
+                worker.event_rx.recv_timeout(Duration::from_millis(50))
+            {
+                break;
+            }
+        }
+        worker
+            .cmd_tx
+            .send(Command::GetPageLinks {
+                page_index: 0,
+                request_id: 11,
+            })
+            .unwrap();
+        let mut got = false;
+        for _ in 0..200 {
+            if let Ok(WorkerEvent::PageLinksReady {
+                request_id,
+                page_index,
+                links: _,
+            }) = worker.event_rx.recv_timeout(Duration::from_millis(50))
+            {
+                if request_id == 11 && page_index == 0 {
+                    got = true;
+                    break;
+                }
+            }
+        }
+        assert!(got, "page links ready");
         let _ = worker.cmd_tx.send(Command::Close);
     }
 }

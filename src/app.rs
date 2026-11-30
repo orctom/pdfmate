@@ -689,6 +689,8 @@ impl PdfMateApp {
                                     log::warn!("page text failed: {page_index}: {message}");
                                 }
                             }
+                            WorkerEvent::PageLinksReady { .. } => {}
+                            WorkerEvent::PageLinksFailed { .. } => {}
                         },
                         Err(crossbeam_channel::TryRecvError::Empty) => break,
                         Err(crossbeam_channel::TryRecvError::Disconnected) => {
