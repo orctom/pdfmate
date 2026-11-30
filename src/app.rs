@@ -91,6 +91,17 @@ fn reorder_tab(tabs: &mut Vec<Tab>, from: usize, to: usize) {
     tabs.insert(to, tab);
 }
 
+fn reorder_tab_by_id(tabs: &mut Vec<Tab>, drag_id: u64, to_idx: usize) {
+    let Some(from_idx) = tabs.iter().position(|t| t.id == drag_id) else {
+        return;
+    };
+    if from_idx == to_idx || to_idx >= tabs.len() {
+        return;
+    }
+    let tab = tabs.remove(from_idx);
+    tabs.insert(to_idx.min(tabs.len()), tab);
+}
+
 #[allow(dead_code)]
 fn dedupe_paths(paths: &[String]) -> Vec<PathBuf> {
     let mut seen = std::collections::HashSet::new();
@@ -1565,6 +1576,25 @@ mod tests {
         let ids: Vec<u64> = tabs.iter().map(|t| t.id).collect();
         assert_eq!(ids, vec![1, 3, 2]);
     }
+
+    #[test]
+    fn reorder_tab_by_id_updates_order() {
+        let mut tabs = vec![
+            Tab {
+                id: 1,
+                path: PathBuf::from("/a.pdf"),
+                state: TabState::Pending,
+            },
+            Tab {
+                id: 2,
+                path: PathBuf::from("/b.pdf"),
+                state: TabState::Pending,
+            },
+        ];
+        reorder_tab_by_id(&mut tabs, 1, 1);
+        let ids: Vec<u64> = tabs.iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![2, 1]);
+    }
 }
 
 impl eframe::App for PdfMateApp {
@@ -1711,6 +1741,7 @@ impl eframe::App for PdfMateApp {
         });
 
         if !self.tabs.is_empty() {
+            let mut tab_reorder: Option<(u64, usize)> = None;
             egui::TopBottomPanel::top("tab_bar").show(ctx, |ui| {
                 egui::ScrollArea::horizontal().show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -1726,19 +1757,44 @@ impl eframe::App for PdfMateApp {
                                 )
                             })
                             .collect();
-                        for (id, title, full, active) in tabs_snapshot {
-                            let resp = ui.selectable_label(active, &title).on_hover_text(full);
-                            if resp.clicked() {
-                                switch_tab = Some(id);
-                            }
-                            if ui.small_button("×").clicked() {
-                                close_tab_id = Some(id);
+                        let tab_count = tabs_snapshot.len();
+                        for (idx, (id, title, full, active)) in
+                            tabs_snapshot.into_iter().enumerate()
+                        {
+                            let drag_payload_id = egui::Id::new(("tab-drag", id));
+                            let inner = ui.dnd_drag_source(drag_payload_id, id, |ui| {
+                                ui.horizontal(|ui| {
+                                    let resp =
+                                        ui.selectable_label(active, &title).on_hover_text(&full);
+                                    if resp.clicked() {
+                                        switch_tab = Some(id);
+                                    }
+                                    if ui.small_button("×").clicked() {
+                                        close_tab_id = Some(id);
+                                    }
+                                });
+                            });
+                            if let Some(payload) = egui::DragAndDrop::payload::<u64>(ui.ctx())
+                                .as_deref()
+                                .copied()
+                            {
+                                if payload != id && inner.response.hovered() {
+                                    let to_idx = if idx < tab_count { idx } else { tab_count - 1 };
+                                    tab_reorder = Some((payload, to_idx));
+                                }
                             }
                             ui.separator();
                         }
                     });
                 });
             });
+            if let Some((drag_id, to_idx)) = tab_reorder {
+                if ctx.input(|i| i.pointer.any_released()) {
+                    reorder_tab_by_id(&mut self.tabs, drag_id, to_idx);
+                    self.persist_tabs_state();
+                    egui::DragAndDrop::clear_payload(ctx);
+                }
+            }
         }
 
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
