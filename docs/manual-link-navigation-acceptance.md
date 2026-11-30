@@ -13,3 +13,5 @@
 - [ ] **Non-link behavior:** clicking/dragging non-link text still selects text as before.
 - [ ] **Missing links:** pages without links behave normally; no crash.
 - [ ] **Doc switch:** switching/closing documents clears link state.
+- [ ] **Multiple inflight pages:** hovering across several linked pages before responses arrive does not wedge link navigation.
+- [ ] **Unsupported scheme:** clicking a `file:` or other unsupported-scheme link shows an unsupported-link status, no crash.

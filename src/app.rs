@@ -293,8 +293,13 @@ fn classify_link_target(link: &crate::task::protocol::LinkAnnotation) -> LinkTar
     if uri.is_empty() {
         return LinkTarget::Unsupported;
     }
-    if uri.contains(':') {
+    let lower = uri.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
+    {
         return LinkTarget::ExternalUri(uri.to_string());
+    }
+    if uri.contains(':') {
+        return LinkTarget::Unsupported;
     }
     LinkTarget::Unsupported
 }
@@ -305,6 +310,10 @@ fn should_cancel_link_click(press: egui::Pos2, release: egui::Pos2, threshold: f
 
 fn open_external_uri(uri: &str) -> Result<(), String> {
     open::that_detached(uri).map_err(|e| e.to_string())
+}
+
+fn accept_link_response(inflight: &mut HashSet<usize>, page_index: usize) -> bool {
+    inflight.remove(&page_index)
 }
 
 fn request_page_links_if_needed(view: &mut DocView, page_index: usize) {
@@ -760,22 +769,20 @@ impl PdfMateApp {
                                 }
                             }
                             WorkerEvent::PageLinksReady {
-                                request_id,
+                                request_id: _,
                                 page_index,
                                 links,
                             } => {
-                                if request_id == view.link_request_id {
-                                    view.link_inflight.remove(&page_index);
+                                if accept_link_response(&mut view.link_inflight, page_index) {
                                     view.link_cache.insert(page_index, links);
                                 }
                             }
                             WorkerEvent::PageLinksFailed {
-                                request_id,
+                                request_id: _,
                                 page_index,
                                 message,
                             } => {
-                                if request_id == view.link_request_id {
-                                    view.link_inflight.remove(&page_index);
+                                if accept_link_response(&mut view.link_inflight, page_index) {
                                     log::warn!("page links failed: {page_index}: {message}");
                                 }
                             }
@@ -1184,6 +1191,24 @@ mod tests {
             classify_link_target(&link),
             LinkTarget::ExternalUri("https://example.com".to_string())
         );
+    }
+
+    #[test]
+    fn link_response_accepted_for_any_inflight_page() {
+        let mut inflight = HashSet::from([0usize, 1usize]);
+        assert!(accept_link_response(&mut inflight, 0));
+        assert!(inflight.contains(&1));
+        assert!(!inflight.contains(&0));
+    }
+
+    #[test]
+    fn classify_file_uri_as_unsupported() {
+        let link = crate::task::protocol::LinkAnnotation {
+            bounds_pt: (0.0, 0.0, 1.0, 1.0),
+            target_page: None,
+            uri: "file:///etc/passwd".into(),
+        };
+        assert_eq!(classify_link_target(&link), LinkTarget::Unsupported);
     }
 }
 
@@ -1755,22 +1780,45 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                 if let Some(pending) = view.pending_link.take() {
                     if let Some(pos) = pointer_pos {
                         if !should_cancel_link_click(pending.press_pos, pos, 5.0) {
-                            if let Some(links) = view.link_cache.get(&pending.page_index) {
-                                if let Some(link) = links.get(pending.link_index) {
-                                    match classify_link_target(link) {
-                                        LinkTarget::InternalPage(p) => {
-                                            view.scroll_to_page = Some(p);
-                                            view.pending_scroll_y = None;
-                                        }
-                                        LinkTarget::ExternalUri(uri) => {
-                                            if let Err(e) = open_external_uri(&uri) {
-                                                view.status_notice =
-                                                    Some(format!("Failed to open link: {e}"));
+                            let same_link = if pending.page_index < view.page_count.min(tops.len())
+                            {
+                                let ph = page_heights_screen[pending.page_index];
+                                let pw = view.page_sizes_pt[pending.page_index].0 * zoom;
+                                let px = rect.left() + ((rect.width() - pw) / 2.0).max(0.0);
+                                let py = rect.top() + tops[pending.page_index];
+                                let pr = Rect::from_min_size(Pos2::new(px, py), Vec2::new(pw, ph));
+                                let pbounds = view
+                                    .page_bounds_pt
+                                    .get(pending.page_index)
+                                    .copied()
+                                    .unwrap_or((0.0, 0.0, 0.0, 0.0));
+                                let rpx = (pos.x - pr.left()) / zoom + pbounds.0;
+                                let rpy = (pos.y - pr.top()) / zoom + pbounds.1;
+                                view.link_cache
+                                    .get(&pending.page_index)
+                                    .and_then(|links| hit_test_link(links, rpx, rpy))
+                                    == Some(pending.link_index)
+                            } else {
+                                false
+                            };
+                            if same_link {
+                                if let Some(links) = view.link_cache.get(&pending.page_index) {
+                                    if let Some(link) = links.get(pending.link_index) {
+                                        match classify_link_target(link) {
+                                            LinkTarget::InternalPage(p) => {
+                                                view.scroll_to_page = Some(p);
+                                                view.pending_scroll_y = None;
                                             }
-                                        }
-                                        LinkTarget::Unsupported => {
-                                            view.status_notice =
-                                                Some("Link target unsupported".to_string());
+                                            LinkTarget::ExternalUri(uri) => {
+                                                if let Err(e) = open_external_uri(&uri) {
+                                                    view.status_notice =
+                                                        Some(format!("Failed to open link: {e}"));
+                                                }
+                                            }
+                                            LinkTarget::Unsupported => {
+                                                view.status_notice =
+                                                    Some("Link target unsupported".to_string());
+                                            }
                                         }
                                     }
                                 }
