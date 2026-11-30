@@ -83,26 +83,6 @@ fn close_tab_by_id(tabs: &mut Vec<Tab>, active_tab_id: &mut Option<u64>, tab_id:
 }
 
 #[allow(dead_code)]
-fn reorder_tab(tabs: &mut Vec<Tab>, from: usize, to: usize) {
-    if from == to || from >= tabs.len() || to >= tabs.len() {
-        return;
-    }
-    let tab = tabs.remove(from);
-    tabs.insert(to, tab);
-}
-
-fn reorder_tab_by_id(tabs: &mut Vec<Tab>, drag_id: u64, to_idx: usize) {
-    let Some(from_idx) = tabs.iter().position(|t| t.id == drag_id) else {
-        return;
-    };
-    if from_idx == to_idx || to_idx >= tabs.len() {
-        return;
-    }
-    let tab = tabs.remove(from_idx);
-    tabs.insert(to_idx.min(tabs.len()), tab);
-}
-
-#[allow(dead_code)]
 fn dedupe_paths(paths: &[String]) -> Vec<PathBuf> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -1661,49 +1641,6 @@ mod tests {
     }
 
     #[test]
-    fn reorder_tab_moves_and_keeps_active() {
-        let mut tabs = vec![
-            Tab {
-                id: 1,
-                path: PathBuf::from("/a.pdf"),
-                state: TabState::Pending,
-            },
-            Tab {
-                id: 2,
-                path: PathBuf::from("/b.pdf"),
-                state: TabState::Pending,
-            },
-            Tab {
-                id: 3,
-                path: PathBuf::from("/c.pdf"),
-                state: TabState::Pending,
-            },
-        ];
-        reorder_tab(&mut tabs, 1, 2);
-        let ids: Vec<u64> = tabs.iter().map(|t| t.id).collect();
-        assert_eq!(ids, vec![1, 3, 2]);
-    }
-
-    #[test]
-    fn reorder_tab_by_id_updates_order() {
-        let mut tabs = vec![
-            Tab {
-                id: 1,
-                path: PathBuf::from("/a.pdf"),
-                state: TabState::Pending,
-            },
-            Tab {
-                id: 2,
-                path: PathBuf::from("/b.pdf"),
-                state: TabState::Pending,
-            },
-        ];
-        reorder_tab_by_id(&mut tabs, 1, 1);
-        let ids: Vec<u64> = tabs.iter().map(|t| t.id).collect();
-        assert_eq!(ids, vec![2, 1]);
-    }
-
-    #[test]
     fn restore_tabs_dedupes_and_selects_active() {
         let paths = vec![
             "/tmp/a.pdf".to_string(),
@@ -1973,7 +1910,6 @@ impl eframe::App for PdfMateApp {
         }
 
         {
-            let mut tab_reorder: Option<(u64, usize)> = None;
             egui::TopBottomPanel::top("tab_bar")
                 .frame(
                     egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin {
@@ -1984,7 +1920,6 @@ impl eframe::App for PdfMateApp {
                     }),
                 )
                 .show(ctx, |ui| {
-                    // Allow dragging window from empty tab bar area on macOS
                     let bar_resp = ui.interact(
                         ui.max_rect(),
                         ui.id().with("tab_bar_drag"),
@@ -2008,51 +1943,27 @@ impl eframe::App for PdfMateApp {
                                     )
                                 })
                                 .collect();
-                            let tab_count = tabs_snapshot.len();
-                            for (idx, (id, title, full, active)) in
-                                tabs_snapshot.into_iter().enumerate()
-                            {
-                                let drag_payload_id = egui::Id::new(("tab-drag", id));
-                                let inner = ui.dnd_drag_source(drag_payload_id, id, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let resp = ui
-                                            .selectable_label(active, &title)
-                                            .on_hover_text(&full);
-                                        if resp.clicked() {
-                                            switch_tab = Some(id);
-                                        }
-                                        if ui
-                                            .small_button("×")
-                                            .on_hover_cursor(egui::CursorIcon::Default)
-                                            .on_hover_text("关闭")
-                                            .clicked()
-                                        {
-                                            close_tab_id = Some(id);
-                                        }
-                                    });
-                                });
-                                if let Some(payload) = egui::DragAndDrop::payload::<u64>(ui.ctx())
-                                    .as_deref()
-                                    .copied()
+                            for (id, title, full, active) in tabs_snapshot {
+                                let resp = ui
+                                    .selectable_label(active, &title)
+                                    .on_hover_text(&full)
+                                    .on_hover_cursor(egui::CursorIcon::Default);
+                                if resp.clicked() {
+                                    switch_tab = Some(id);
+                                }
+                                if ui
+                                    .small_button("×")
+                                    .on_hover_cursor(egui::CursorIcon::Default)
+                                    .on_hover_text("关闭")
+                                    .clicked()
                                 {
-                                    if payload != id && inner.response.hovered() {
-                                        let to_idx =
-                                            if idx < tab_count { idx } else { tab_count - 1 };
-                                        tab_reorder = Some((payload, to_idx));
-                                    }
+                                    close_tab_id = Some(id);
                                 }
                                 ui.separator();
                             }
                         });
                     });
                 });
-            if let Some((drag_id, to_idx)) = tab_reorder {
-                if ctx.input(|i| i.pointer.any_released()) {
-                    reorder_tab_by_id(&mut self.tabs, drag_id, to_idx);
-                    self.persist_tabs_state();
-                    egui::DragAndDrop::clear_payload(ctx);
-                }
-            }
         }
 
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
@@ -2323,17 +2234,44 @@ impl eframe::App for PdfMateApp {
 
         let zoom_delta = ctx.input(|i| i.zoom_delta());
         let ctrl_scroll = ctx.input(|i| i.modifiers.ctrl && i.raw_scroll_delta.y != 0.0);
+        let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
+        let panel_top = ctx.available_rect().top();
         if (zoom_delta - 1.0).abs() > 0.001 {
             if let Some(view) = self.active_doc_mut() {
-                view.zoom = (view.zoom * zoom_delta).clamp(MIN_ZOOM, MAX_ZOOM);
-                view.pending_zoom = Some((view.zoom, Instant::now()));
+                let old_zoom = view.zoom;
+                let new_zoom = (view.zoom * zoom_delta).clamp(MIN_ZOOM, MAX_ZOOM);
+                if (new_zoom - old_zoom).abs() > f32::EPSILON {
+                    if let Some(pos) = pointer_pos {
+                        let cursor_y = (pos.y - panel_top).max(0.0);
+                        let content_y = view.last_scroll_y + cursor_y;
+                        view.last_scroll_y =
+                            (content_y * (new_zoom / old_zoom) - cursor_y).max(0.0);
+                        view.pending_scroll_y = Some(view.last_scroll_y);
+                        view.scroll_to_page = None;
+                    }
+                    view.zoom = new_zoom;
+                    view.pending_zoom = Some((view.zoom, Instant::now()));
+                }
             }
         } else if ctrl_scroll {
             let delta = ctx.input(|i| i.raw_scroll_delta.y);
             if let Some(view) = self.active_doc_mut() {
-                let factor = if delta > 0.0 { 1.1 } else { 1.0 / 1.1 };
-                view.zoom = (view.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
-                view.pending_zoom = Some((view.zoom, Instant::now()));
+                let old_zoom = view.zoom;
+                let step = (delta / 400.0).clamp(-0.5, 0.5);
+                let factor = (1.0 + step).clamp(0.5, 1.5);
+                let new_zoom = (view.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+                if (new_zoom - old_zoom).abs() > f32::EPSILON {
+                    if let Some(pos) = pointer_pos {
+                        let cursor_y = (pos.y - panel_top).max(0.0);
+                        let content_y = view.last_scroll_y + cursor_y;
+                        view.last_scroll_y =
+                            (content_y * (new_zoom / old_zoom) - cursor_y).max(0.0);
+                        view.pending_scroll_y = Some(view.last_scroll_y);
+                        view.scroll_to_page = None;
+                    }
+                    view.zoom = new_zoom;
+                    view.pending_zoom = Some((view.zoom, Instant::now()));
+                }
             }
         }
 
@@ -2379,7 +2317,7 @@ impl eframe::App for PdfMateApp {
                     egui::SidePanel::left("toc_panel")
                         .resizable(true)
                         .default_width(260.0)
-                        .width_range(90.0..=720.0)
+                        .width_range(45.0..=720.0)
                         .show(ctx, |ui| {
                             ui.heading("大纲");
                             ui.separator();
@@ -2458,6 +2396,9 @@ impl eframe::App for PdfMateApp {
             }
         }
 
+        if ctx.output(|o| o.cursor_icon) == egui::CursorIcon::Text {
+            ctx.output_mut(|o| o.cursor_icon = egui::CursorIcon::Default);
+        }
         ctx.request_repaint_after(Duration::from_millis(16));
     }
 }

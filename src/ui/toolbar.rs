@@ -95,61 +95,67 @@ pub fn show_bottom_bar(
     // Center page controls (fix 4)
     let center_rect = egui::Rect::from_center_size(
         egui::pos2(bar_rect.center().x, bar_rect.center().y),
-        egui::vec2(340.0, bar_rect.height()),
+        egui::vec2(320.0, bar_rect.height()),
     );
     ui.allocate_ui_at_rect(center_rect, |ui| {
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.add_space((ui.available_width() - 300.0).max(0.0) / 2.0);
-            if let Some((current, total_pages)) = page_info {
-                if icon_btn(ui, "⏮", "第一页").clicked() {
-                    action.first_page = true;
-                }
-                if icon_btn(ui, "◀", "上一页").clicked() {
-                    action.prev_page = true;
-                }
-
-                let dark = ui.visuals().dark_mode;
-                let old_extreme_bg = ui.visuals().extreme_bg_color;
-                let old_text = ui.visuals().override_text_color;
-                if dark {
-                    ui.visuals_mut().extreme_bg_color = egui::Color32::from_rgb(255, 245, 200);
-                    ui.visuals_mut().override_text_color =
-                        Some(egui::Color32::from_rgb(30, 30, 30));
-                }
-                let resp = ui.add(
-                    egui::TextEdit::singleline(page_input)
-                        .desired_width(56.0)
-                        .horizontal_align(egui::Align::Center),
-                );
-                if dark {
-                    ui.visuals_mut().extreme_bg_color = old_extreme_bg;
-                    ui.visuals_mut().override_text_color = old_text;
-                }
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    if let Ok(p) = page_input.trim().parse::<usize>() {
-                        if p >= 1 && p <= total_pages {
-                            action.jump_to_page = Some(p - 1);
-                        }
+        ui.with_layout(
+            egui::Layout::from_main_dir_and_cross_align(
+                egui::Direction::LeftToRight,
+                egui::Align::Center,
+            )
+            .with_main_align(egui::Align::Center),
+            |ui| {
+                if let Some((current, total_pages)) = page_info {
+                    if icon_btn(ui, "⏮", "第一页").clicked() {
+                        action.first_page = true;
                     }
-                    page_input.clear();
-                    page_input.push_str(&current.to_string());
-                }
-                if !resp.has_focus() && page_input != &current.to_string() {
-                    page_input.clear();
-                    page_input.push_str(&current.to_string());
-                }
-                ui.label(format!("/ {total_pages}"));
+                    if icon_btn(ui, "◀", "上一页").clicked() {
+                        action.prev_page = true;
+                    }
 
-                if icon_btn(ui, "▶", "下一页").clicked() {
-                    action.next_page = true;
+                    let dark = ui.visuals().dark_mode;
+                    let old_extreme_bg = ui.visuals().extreme_bg_color;
+                    let old_text = ui.visuals().override_text_color;
+                    if dark {
+                        ui.visuals_mut().extreme_bg_color = egui::Color32::from_rgb(255, 245, 200);
+                        ui.visuals_mut().override_text_color =
+                            Some(egui::Color32::from_rgb(30, 30, 30));
+                    }
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(page_input)
+                            .desired_width(56.0)
+                            .horizontal_align(egui::Align::Center),
+                    );
+                    if dark {
+                        ui.visuals_mut().extreme_bg_color = old_extreme_bg;
+                        ui.visuals_mut().override_text_color = old_text;
+                    }
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        if let Ok(p) = page_input.trim().parse::<usize>() {
+                            if p >= 1 && p <= total_pages {
+                                action.jump_to_page = Some(p - 1);
+                            }
+                        }
+                        page_input.clear();
+                        page_input.push_str(&current.to_string());
+                    }
+                    if !resp.has_focus() && page_input != &current.to_string() {
+                        page_input.clear();
+                        page_input.push_str(&current.to_string());
+                    }
+                    ui.label(format!("/ {total_pages}"));
+
+                    if icon_btn(ui, "▶", "下一页").clicked() {
+                        action.next_page = true;
+                    }
+                    if icon_btn(ui, "⏭", "最后一页").clicked() {
+                        action.last_page = true;
+                    }
+                } else {
+                    ui.label("无文档");
                 }
-                if icon_btn(ui, "⏭", "最后一页").clicked() {
-                    action.last_page = true;
-                }
-            } else {
-                ui.label("无文档");
-            }
-        });
+            },
+        );
     });
 
     action
