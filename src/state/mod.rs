@@ -21,6 +21,10 @@ pub struct AppStateData {
     pub reading_states: HashMap<String, ReadingState>,
     #[serde(default)]
     pub theme: ThemePreference,
+    #[serde(default)]
+    pub open_tabs: Vec<String>,
+    #[serde(default)]
+    pub active_tab_path: Option<String>,
 }
 
 impl Default for AppStateData {
@@ -30,6 +34,8 @@ impl Default for AppStateData {
             recent_files: Vec::new(),
             reading_states: HashMap::new(),
             theme: ThemePreference::System,
+            open_tabs: Vec::new(),
+            active_tab_path: None,
         }
     }
 }
@@ -235,5 +241,34 @@ mod tests {
         .unwrap();
         let loaded = load_state(&path);
         assert_eq!(loaded.theme, ThemePreference::System);
+    }
+
+    #[test]
+    fn open_tabs_roundtrip() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let state = AppStateData {
+            open_tabs: vec!["/tmp/a.pdf".into(), "/tmp/b.pdf".into()],
+            active_tab_path: Some("/tmp/b.pdf".into()),
+            ..AppStateData::default()
+        };
+        save_state(&path, &state).unwrap();
+        let loaded = load_state(&path);
+        assert_eq!(loaded.open_tabs, vec!["/tmp/a.pdf", "/tmp/b.pdf"]);
+        assert_eq!(loaded.active_tab_path.as_deref(), Some("/tmp/b.pdf"));
+    }
+
+    #[test]
+    fn old_state_without_open_tabs_defaults() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        std::fs::write(
+            &path,
+            r#"{"version":1,"recent_files":[],"reading_states":{},"theme":"system"}"#,
+        )
+        .unwrap();
+        let loaded = load_state(&path);
+        assert!(loaded.open_tabs.is_empty());
+        assert_eq!(loaded.active_tab_path, None);
     }
 }
