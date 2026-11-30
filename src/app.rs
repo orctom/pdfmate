@@ -260,6 +260,54 @@ fn print_status_message(result: Result<(), crate::print::PrintError>) -> Option<
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PendingLink {
+    page_index: usize,
+    link_index: usize,
+    press_pos: egui::Pos2,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LinkTarget {
+    InternalPage(usize),
+    ExternalUri(String),
+    Unsupported,
+}
+
+fn hit_test_link(links: &[crate::task::protocol::LinkAnnotation], page_x: f32, page_y: f32) -> Option<usize> {
+    links.iter().position(|l| {
+        let (x0, y0, x1, y1) = l.bounds_pt;
+        page_x >= x0 && page_x <= x1 && page_y >= y0 && page_y <= y1
+    })
+}
+
+fn classify_link_target(link: &crate::task::protocol::LinkAnnotation) -> LinkTarget {
+    if let Some(p) = link.target_page {
+        return LinkTarget::InternalPage(p);
+    }
+    let uri = link.uri.trim();
+    if uri.is_empty() {
+        return LinkTarget::Unsupported;
+    }
+    if uri.contains(':') {
+        return LinkTarget::ExternalUri(uri.to_string());
+    }
+    LinkTarget::Unsupported
+}
+
+fn request_page_links_if_needed(view: &mut DocView, page_index: usize) {
+    if view.link_cache.contains_key(&page_index) || view.link_inflight.contains(&page_index) {
+        return;
+    }
+    view.link_request_id += 1;
+    let request_id = view.link_request_id;
+    view.link_inflight.insert(page_index);
+    let _ = view.worker.cmd_tx.send(Command::GetPageLinks {
+        page_index,
+        request_id,
+    });
+}
+
 fn merge_selection_rects(mut rects: Vec<egui::Rect>) -> Vec<egui::Rect> {
     if rects.is_empty() {
         return rects;
@@ -336,6 +384,10 @@ struct DocView {
     text_inflight: HashSet<usize>,
     text_request_id: u64,
     selection: Option<SelectionState>,
+    link_cache: HashMap<usize, Vec<crate::task::protocol::LinkAnnotation>>,
+    link_inflight: HashSet<usize>,
+    link_request_id: u64,
+    pending_link: Option<PendingLink>,
 }
 
 pub struct PdfMateApp {
@@ -491,6 +543,10 @@ impl PdfMateApp {
                                         text_inflight: HashSet::new(),
                                         text_request_id: 0,
                                         selection: None,
+                                        link_cache: HashMap::new(),
+                                        link_inflight: HashSet::new(),
+                                        link_request_id: 0,
+                                        pending_link: None,
                                     };
                                     let path_key = normalize_path_key(&view.path);
                                     self.app_state
@@ -689,8 +745,26 @@ impl PdfMateApp {
                                     log::warn!("page text failed: {page_index}: {message}");
                                 }
                             }
-                            WorkerEvent::PageLinksReady { .. } => {}
-                            WorkerEvent::PageLinksFailed { .. } => {}
+                            WorkerEvent::PageLinksReady {
+                                request_id,
+                                page_index,
+                                links,
+                            } => {
+                                if request_id == view.link_request_id {
+                                    view.link_inflight.remove(&page_index);
+                                    view.link_cache.insert(page_index, links);
+                                }
+                            }
+                            WorkerEvent::PageLinksFailed {
+                                request_id,
+                                page_index,
+                                message,
+                            } => {
+                                if request_id == view.link_request_id {
+                                    view.link_inflight.remove(&page_index);
+                                    log::warn!("page links failed: {page_index}: {message}");
+                                }
+                            }
                         },
                         Err(crossbeam_channel::TryRecvError::Empty) => break,
                         Err(crossbeam_channel::TryRecvError::Disconnected) => {
@@ -1053,6 +1127,27 @@ mod tests {
     fn print_ok_reports_request_sent() {
         let msg = print_status_message(Ok(()));
         assert_eq!(msg.as_deref(), Some("Print request sent"));
+    }
+
+    #[test]
+    fn hit_test_link_returns_index() {
+        let links = vec![crate::task::protocol::LinkAnnotation {
+            bounds_pt: (10.0, 10.0, 50.0, 20.0),
+            target_page: Some(1),
+            uri: "#page=2".into(),
+        }];
+        assert_eq!(hit_test_link(&links, 20.0, 15.0), Some(0));
+        assert_eq!(hit_test_link(&links, 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn classify_link_target_prefers_internal_page() {
+        let link = crate::task::protocol::LinkAnnotation {
+            bounds_pt: (0.0, 0.0, 1.0, 1.0),
+            target_page: Some(2),
+            uri: "https://example.com".into(),
+        };
+        assert_eq!(classify_link_target(&link), LinkTarget::InternalPage(2));
     }
 }
 
