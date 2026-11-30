@@ -53,28 +53,58 @@ pub fn show_bottom_bar(
         ui.set_min_width(full_width);
 
         let theme_label = match theme {
-            ThemePreference::System => "跟随系统",
             ThemePreference::Light => "日间",
             ThemePreference::Dark => "夜间",
+            ThemePreference::EyeCare => "护眼",
         };
-        egui::ComboBox::from_id_source("status_theme_combo")
-            .selected_text(theme_label)
+        let theme_icon = match theme {
+            ThemePreference::Light => Icon::Sun,
+            ThemePreference::Dark => Icon::Moon,
+            ThemePreference::EyeCare => Icon::Eye,
+        };
+        let combo_resp = egui::ComboBox::from_id_source("status_theme_combo")
+            .selected_text(format!("  {theme_label}"))
             .width(90.0)
             .show_ui(ui, |ui| {
-                for (label, pref) in [
-                    ("跟随系统", ThemePreference::System),
-                    ("日间", ThemePreference::Light),
-                    ("夜间", ThemePreference::Dark),
+                for (label, pref, icon) in [
+                    ("日间", ThemePreference::Light, Icon::Sun),
+                    ("夜间", ThemePreference::Dark, Icon::Moon),
+                    ("护眼", ThemePreference::EyeCare, Icon::Eye),
                 ] {
-                    if ui
-                        .selectable_label(theme == pref, label)
-                        .on_hover_cursor(egui::CursorIcon::Default)
-                        .clicked()
-                    {
+                    let selected = theme == pref;
+                    let resp = ui
+                        .selectable_label(selected, format!("  {label}"))
+                        .on_hover_cursor(egui::CursorIcon::Default);
+                    let row_rect = resp.rect;
+                    let icon_rect = egui::Rect::from_center_size(
+                        egui::pos2(row_rect.left() + 11.0, row_rect.center().y),
+                        egui::vec2(14.0, 14.0),
+                    );
+                    let color = if selected {
+                        ui.visuals().selection.stroke.color
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    icons::draw(ui.painter(), icon, icon_rect, color);
+                    if resp.clicked() {
                         action.theme_selected = Some(pref);
                     }
                 }
             });
+        // Icon next to the selected theme on the combobox button itself.
+        {
+            let button_rect = combo_resp.response.rect;
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(button_rect.left() + 11.0, button_rect.center().y),
+                egui::vec2(13.0, 13.0),
+            );
+            icons::draw(
+                ui.painter(),
+                theme_icon,
+                icon_rect,
+                ui.visuals().text_color(),
+            );
+        }
 
         // Right side: zoom controls + search (right-aligned)
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

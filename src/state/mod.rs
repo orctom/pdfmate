@@ -8,10 +8,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemePreference {
-    #[default]
-    System,
-    Light,
     Dark,
+    EyeCare,
+    /// 日间模式；未知/历史值（如旧的 "system"）也归到日间。
+    #[default]
+    #[serde(other)]
+    Light,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,7 +35,7 @@ impl Default for AppStateData {
             version: 1,
             recent_files: Vec::new(),
             reading_states: HashMap::new(),
-            theme: ThemePreference::System,
+            theme: ThemePreference::Light,
             open_tabs: Vec::new(),
             active_tab_path: None,
         }
@@ -219,11 +221,11 @@ mod tests {
     }
 
     #[test]
-    fn theme_defaults_to_system_and_roundtrips() {
+    fn theme_defaults_to_light_and_roundtrips() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("state.json");
         let mut state = AppStateData::default();
-        assert_eq!(state.theme, ThemePreference::System);
+        assert_eq!(state.theme, ThemePreference::Light);
         state.theme = ThemePreference::Dark;
         save_state(&path, &state).unwrap();
         let loaded = load_state(&path);
@@ -231,7 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn old_state_without_theme_defaults_to_system() {
+    fn old_state_without_theme_defaults_to_light() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("state.json");
         std::fs::write(
@@ -240,7 +242,33 @@ mod tests {
         )
         .unwrap();
         let loaded = load_state(&path);
-        assert_eq!(loaded.theme, ThemePreference::System);
+        assert_eq!(loaded.theme, ThemePreference::Light);
+    }
+
+    #[test]
+    fn legacy_system_theme_maps_to_light() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        std::fs::write(
+            &path,
+            r#"{"version":1,"recent_files":[],"reading_states":{},"theme":"system"}"#,
+        )
+        .unwrap();
+        let loaded = load_state(&path);
+        assert_eq!(loaded.theme, ThemePreference::Light);
+    }
+
+    #[test]
+    fn eye_care_theme_roundtrips() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let state = AppStateData {
+            theme: ThemePreference::EyeCare,
+            ..AppStateData::default()
+        };
+        save_state(&path, &state).unwrap();
+        let loaded = load_state(&path);
+        assert_eq!(loaded.theme, ThemePreference::EyeCare);
     }
 
     #[test]

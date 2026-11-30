@@ -455,6 +455,111 @@ fn merge_selection_rects(mut rects: Vec<egui::Rect>) -> Vec<egui::Rect> {
     out
 }
 
+/// Paint selection highlights so only the page background behind the glyphs
+/// changes color: the highlight is composited as a mask texture that is
+/// transparent over glyph (dark) pixels and opaque highlight over background
+/// (light) pixels, so the text color itself is never altered.
+fn paint_selection_mask(
+    ui: &mut egui::Ui,
+    cached: &CachedBitmap,
+    page_rect: egui::Rect,
+    rects: &[egui::Rect],
+) -> Option<(TextureHandle, egui::Rect)> {
+    let bw = cached.width as f32;
+    let bh = cached.height as f32;
+    if bw <= 0.0 || bh <= 0.0 || page_rect.width() <= 0.0 || page_rect.height() <= 0.0 {
+        return None;
+    }
+    let scale_x = bw / page_rect.width();
+    let scale_y = bh / page_rect.height();
+
+    // Map the screen-space rects into bitmap pixel space (clamped).
+    let mut pixel_rects: Vec<egui::Rect> = Vec::new();
+    for r in rects {
+        let x0 = ((r.left() - page_rect.left()) * scale_x).floor().max(0.0);
+        let y0 = ((r.top() - page_rect.top()) * scale_y).floor().max(0.0);
+        let x1 = ((r.right() - page_rect.left()) * scale_x).ceil().min(bw);
+        let y1 = ((r.bottom() - page_rect.top()) * scale_y).ceil().min(bh);
+        if x1 > x0 && y1 > y0 {
+            pixel_rects.push(egui::Rect::from_min_max(
+                egui::pos2(x0, y0),
+                egui::pos2(x1, y1),
+            ));
+        }
+    }
+    if pixel_rects.is_empty() {
+        return None;
+    }
+
+    let mut bbox = pixel_rects[0];
+    for r in &pixel_rects[1..] {
+        bbox = bbox.union(*r);
+    }
+    let x0 = bbox.left() as usize;
+    let y0 = bbox.top() as usize;
+    let x1 = (bbox.right() as usize).min(cached.width as usize);
+    let y1 = (bbox.bottom() as usize).min(cached.height as usize);
+    let w = x1.saturating_sub(x0);
+    let h = y1.saturating_sub(y0);
+    if w == 0 || h == 0 {
+        return None;
+    }
+
+    // Per-pixel coverage within the bounding box.
+    let mut mask = vec![false; w * h];
+    for r in &pixel_rects {
+        let rx0 = (r.left() as usize).max(x0);
+        let ry0 = (r.top() as usize).max(y0);
+        let rx1 = (r.right() as usize).min(x1);
+        let ry1 = (r.bottom() as usize).min(y1);
+        for y in ry0..ry1 {
+            let row = (y - y0) * w;
+            for x in rx0..rx1 {
+                mask[row + (x - x0)] = true;
+            }
+        }
+    }
+
+    // Opaque light-blue highlight over light (background) pixels only.
+    const HIGHLIGHT: Color32 = Color32::from_rgb(168, 203, 255);
+    const BG_THRESHOLD: u32 = 3 * 200;
+    let mut pixels = vec![0u8; w * h * 4];
+    let stride = cached.width as usize * 4;
+    for yi in 0..h {
+        for xi in 0..w {
+            if !mask[yi * w + xi] {
+                continue;
+            }
+            let src = (y0 + yi) * stride + (x0 + xi) * 4;
+            let lum =
+                cached.rgba[src] as u32 + cached.rgba[src + 1] as u32 + cached.rgba[src + 2] as u32;
+            if lum >= BG_THRESHOLD {
+                let dst = (yi * w + xi) * 4;
+                pixels[dst] = HIGHLIGHT.r();
+                pixels[dst + 1] = HIGHLIGHT.g();
+                pixels[dst + 2] = HIGHLIGHT.b();
+                pixels[dst + 3] = 255;
+            }
+        }
+    }
+
+    let image = ColorImage::from_rgba_unmultiplied([w, h], &pixels);
+    let tex = ui
+        .ctx()
+        .load_texture("selection-highlight", image, TextureOptions::NEAREST);
+    let screen_bbox = Rect::from_min_max(
+        Pos2::new(
+            page_rect.left() + x0 as f32 / scale_x,
+            page_rect.top() + y0 as f32 / scale_y,
+        ),
+        Pos2::new(
+            page_rect.left() + x1 as f32 / scale_x,
+            page_rect.top() + y1 as f32 / scale_y,
+        ),
+    );
+    Some((tex, screen_bbox))
+}
+
 fn request_page_text_if_needed(view: &mut DocView, page_index: usize) {
     if view.text_cache.contains_key(&page_index) || view.text_inflight.contains(&page_index) {
         return;
@@ -473,6 +578,19 @@ struct ZoomAnchor {
     /// Absolute screen position of the pointer when the zoom was requested.
     pointer_pos: egui::Pos2,
     old_zoom: f32,
+}
+
+/// Cached selection highlight texture so static selections don't rebuild
+/// their pixel mask every frame.
+#[derive(Clone)]
+struct SelectionMaskCache {
+    page: usize,
+    start: TextPos,
+    end: TextPos,
+    zoom_bits: u32,
+    key: RenderKey,
+    bbox_screen: egui::Rect,
+    texture: TextureHandle,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -504,6 +622,7 @@ struct DocView {
     scroll_to_page: Option<usize>,
     pending_scroll_y: Option<f32>,
     zoom_anchor: Option<ZoomAnchor>,
+    selection_mask: Option<SelectionMaskCache>,
     last_scroll_y: f32,
     search_input: String,
     active_query: Option<String>,
@@ -573,6 +692,7 @@ pub struct PdfMateApp {
     status_message: Option<String>,
     print_result_rx: Option<crossbeam_channel::Receiver<Result<(), crate::print::PrintError>>>,
     last_dark_pages_effective: Option<bool>,
+    last_eye_care_effective: Option<bool>,
     #[cfg(target_os = "macos")]
     native_menu: Option<crate::ui::macos_menu::NativeMenu>,
     initial_viewport_set: bool,
@@ -619,6 +739,7 @@ impl PdfMateApp {
             status_message: None,
             print_result_rx: None,
             last_dark_pages_effective: None,
+            last_eye_care_effective: None,
             #[cfg(target_os = "macos")]
             native_menu,
             initial_viewport_set: false,
@@ -845,6 +966,7 @@ impl PdfMateApp {
                                         scroll_to_page: None,
                                         pending_scroll_y: None,
                                         zoom_anchor: None,
+                                        selection_mask: None,
                                         last_scroll_y: 0.0,
                                         search_input: String::new(),
                                         active_query: None,
@@ -1608,15 +1730,10 @@ mod tests {
             ThemePreference::Light,
             Some(eframe::Theme::Dark)
         ));
-        assert!(effective_dark_mode(
-            ThemePreference::System,
+        assert!(!effective_dark_mode(
+            ThemePreference::EyeCare,
             Some(eframe::Theme::Dark)
         ));
-        assert!(!effective_dark_mode(
-            ThemePreference::System,
-            Some(eframe::Theme::Light)
-        ));
-        assert!(!effective_dark_mode(ThemePreference::System, None));
     }
 
     #[test]
@@ -1629,10 +1746,17 @@ mod tests {
             ThemePreference::Light,
             Some(eframe::Theme::Dark)
         ));
-        assert!(effective_dark_pages(
-            ThemePreference::System,
-            Some(eframe::Theme::Dark)
+        assert!(!effective_dark_pages(
+            ThemePreference::EyeCare,
+            Some(eframe::Theme::Light)
         ));
+    }
+
+    #[test]
+    fn eye_care_mode_only_matches_eye_care_theme() {
+        assert!(effective_eye_care(ThemePreference::EyeCare));
+        assert!(!effective_eye_care(ThemePreference::Light));
+        assert!(!effective_eye_care(ThemePreference::Dark));
     }
 
     #[test]
@@ -2495,35 +2619,53 @@ impl eframe::App for PdfMateApp {
             self.last_dark_pages_effective = Some(dark_pages);
         }
 
-        let active_id = self.active_tab_id;
-        let active_idx = active_id.and_then(|id| self.tabs.iter().position(|t| t.id == id));
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let Some(idx) = active_idx else {
-                ui.centered_and_justified(|ui| {
-                    ui.label("Open a PDF to begin.");
-                });
-                return;
-            };
-            match &mut self.tabs[idx].state {
-                TabState::Pending | TabState::Opening { .. } => {
-                    let path = self.tabs[idx].path.display().to_string();
-                    ui.centered_and_justified(|ui| {
-                        ui.label(format!("Opening {}...", path));
-                    });
-                }
-                TabState::Error { message } => {
-                    ui.centered_and_justified(|ui| {
-                        ui.colored_label(Color32::RED, format!("Error: {message}"));
-                    });
-                }
-                TabState::Ready(view) => {
-                    doc_fatal = render_doc(ui, view, dark_pages, active_id.unwrap_or(0));
-                    if let Some(msg) = view.status_notice.take() {
-                        self.status_message = Some(msg);
-                    }
+        let eye_care = effective_eye_care(self.app_state.theme);
+        if self.last_eye_care_effective != Some(eye_care) {
+            if let Some(view) = self.active_doc_mut() {
+                for (_, cached) in view.cache.iter_mut() {
+                    cached.texture = None;
                 }
             }
-        });
+            self.last_eye_care_effective = Some(eye_care);
+        }
+
+        let active_id = self.active_tab_id;
+        let active_idx = active_id.and_then(|id| self.tabs.iter().position(|t| t.id == id));
+        let canvas_fill = if eye_care {
+            EYE_CARE_CANVAS
+        } else {
+            ctx.style().visuals.panel_fill
+        };
+        egui::CentralPanel::default()
+            .frame(egui::Frame::central_panel(&ctx.style()).fill(canvas_fill))
+            .show(ctx, |ui| {
+                let Some(idx) = active_idx else {
+                    ui.centered_and_justified(|ui| {
+                        ui.label("Open a PDF to begin.");
+                    });
+                    return;
+                };
+                match &mut self.tabs[idx].state {
+                    TabState::Pending | TabState::Opening { .. } => {
+                        let path = self.tabs[idx].path.display().to_string();
+                        ui.centered_and_justified(|ui| {
+                            ui.label(format!("Opening {}...", path));
+                        });
+                    }
+                    TabState::Error { message } => {
+                        ui.centered_and_justified(|ui| {
+                            ui.colored_label(Color32::RED, format!("Error: {message}"));
+                        });
+                    }
+                    TabState::Ready(view) => {
+                        doc_fatal =
+                            render_doc(ui, view, dark_pages, eye_care, active_id.unwrap_or(0));
+                        if let Some(msg) = view.status_notice.take() {
+                            self.status_message = Some(msg);
+                        }
+                    }
+                }
+            });
 
         if let Some(view) = self.active_doc_mut() {
             render_properties_modal(ctx, view);
@@ -2644,12 +2786,16 @@ fn display_meta_value(value: &str) -> String {
     }
 }
 
-fn effective_dark_mode(pref: ThemePreference, system_theme: Option<eframe::Theme>) -> bool {
+fn effective_dark_mode(pref: ThemePreference, _system_theme: Option<eframe::Theme>) -> bool {
     match pref {
         ThemePreference::Dark => true,
-        ThemePreference::Light => false,
-        ThemePreference::System => matches!(system_theme, Some(eframe::Theme::Dark)),
+        ThemePreference::Light | ThemePreference::EyeCare => false,
     }
+}
+
+/// 护眼模式：仅当用户显式选择护眼主题时启用。
+fn effective_eye_care(pref: ThemePreference) -> bool {
+    pref == ThemePreference::EyeCare
 }
 
 fn apply_theme_preference(
@@ -2674,6 +2820,17 @@ fn apply_theme_preference(
 
 fn effective_dark_pages(theme_pref: ThemePreference, system_theme: Option<eframe::Theme>) -> bool {
     effective_dark_mode(theme_pref, system_theme)
+}
+
+/// 护眼模式页面底色（画布背景）。
+const EYE_CARE_CANVAS: Color32 = Color32::from_rgb(251, 245, 214);
+
+/// 护眼模式：把页面位图的白色背景调成淡黄色（深色文字基本不受影响）。
+fn apply_eye_care_to_rgba(rgba: &mut [u8]) {
+    for px in rgba.chunks_exact_mut(4) {
+        px[1] = ((px[1] as u32 * 248) / 255) as u8; // G 略降
+        px[2] = ((px[2] as u32 * 214) / 255) as u8; // B 明显降低 → 淡黄
+    }
 }
 
 fn apply_dark_pages_to_rgba(rgba: &mut [u8]) {
@@ -2849,21 +3006,18 @@ fn render_doc(
     ui: &mut egui::Ui,
     view: &mut DocView,
     dark_pages: bool,
+    eye_care: bool,
     tab_id: u64,
 ) -> Option<String> {
-    if let Some(anchor) = view.zoom_anchor.take() {
+    let anchor = view.zoom_anchor.take();
+    // The horizontal area is created directly on `ui`, so its state id is
+    // derived from this Ui; adjust its x offset here.
+    if let Some(anchor) = anchor {
         let viewport = ui.clip_rect();
-        let cursor_y = anchor.pointer_pos.y - viewport.top();
         let cursor_x = anchor.pointer_pos.x - viewport.left();
-        if (0.0..=viewport.height()).contains(&cursor_y)
-            && (0.0..=viewport.width()).contains(&cursor_x)
-        {
+        if (0.0..=viewport.width()).contains(&cursor_x) {
             let ratio = view.zoom / anchor.old_zoom;
-            let v_id = ui.make_persistent_id(egui::Id::new(("doc_scroll_v", tab_id)));
             let h_id = ui.make_persistent_id(egui::Id::new(("doc_scroll_h", tab_id)));
-            let mut v_state = egui::scroll_area::State::load(ui.ctx(), v_id).unwrap_or_default();
-            v_state.offset.y = anchored_scroll_y(v_state.offset.y, cursor_y, ratio);
-            v_state.store(ui.ctx(), v_id);
             let mut h_state = egui::scroll_area::State::load(ui.ctx(), h_id).unwrap_or_default();
             h_state.offset.x = anchored_scroll_y(h_state.offset.x, cursor_x, ratio).max(0.0);
             h_state.store(ui.ctx(), h_id);
@@ -2881,19 +3035,42 @@ fn render_doc(
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .show(ui, |ui| {
+            // The vertical area derives its state id from THIS Ui (the outer
+            // area's content Ui), so its y anchor must be applied here, right
+            // before it loads its state.
+            if let Some(anchor) = anchor {
+                let viewport = ui.clip_rect();
+                let cursor_y = anchor.pointer_pos.y - viewport.top();
+                if (0.0..=viewport.height()).contains(&cursor_y) {
+                    let ratio = view.zoom / anchor.old_zoom;
+                    let v_id = ui.make_persistent_id(egui::Id::new(("doc_scroll_v", tab_id)));
+                    let mut v_state =
+                        egui::scroll_area::State::load(ui.ctx(), v_id).unwrap_or_default();
+                    v_state.offset.y = anchored_scroll_y(v_state.offset.y, cursor_y, ratio);
+                    v_state.store(ui.ctx(), v_id);
+                }
+            }
             egui::ScrollArea::vertical()
                 .id_source(("doc_scroll_v", tab_id))
                 .animated(false)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    fatal = render_doc_content(ui, view, dark_pages);
+                    fatal = render_doc_content(ui, view, dark_pages, eye_care);
                 });
         });
     fatal
 }
 
-fn render_doc_content(ui: &mut egui::Ui, view: &mut DocView, dark_pages: bool) -> Option<String> {
+fn render_doc_content(
+    ui: &mut egui::Ui,
+    view: &mut DocView,
+    dark_pages: bool,
+    eye_care: bool,
+) -> Option<String> {
     let mut fatal: Option<String> = None;
+    if view.selection.is_none() {
+        view.selection_mask = None;
+    }
     {
         let zoom = view.zoom;
         let page_gap = PAGE_GAP_PT * zoom;
@@ -3223,6 +3400,8 @@ fn render_doc_content(ui: &mut egui::Ui, view: &mut DocView, dark_pages: bool) -
             let page_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
 
             let mut drew = false;
+            let mut drawn_key: Option<RenderKey> = None;
+            let mut selection_rects: Vec<Rect> = Vec::new();
             let draw_key = if view.cache.contains(&key) {
                 Some(key)
             } else {
@@ -3239,6 +3418,10 @@ fn render_doc_content(ui: &mut egui::Ui, view: &mut DocView, dark_pages: bool) -
                         let rgba = if dark_pages {
                             let mut buf = cached.rgba.clone();
                             apply_dark_pages_to_rgba(&mut buf);
+                            buf
+                        } else if eye_care {
+                            let mut buf = cached.rgba.clone();
+                            apply_eye_care_to_rgba(&mut buf);
                             buf
                         } else {
                             cached.rgba.clone()
@@ -3262,6 +3445,7 @@ fn render_doc_content(ui: &mut egui::Ui, view: &mut DocView, dark_pages: bool) -
                             Color32::WHITE,
                         );
                         drew = true;
+                        drawn_key = Some(k);
                     }
                 }
             }
@@ -3360,11 +3544,51 @@ fn render_doc_content(ui: &mut egui::Ui, view: &mut DocView, dark_pages: bool) -
                             }
                         }
                         for r in merge_selection_rects(rects) {
-                            ui.painter().rect_filled(
-                                r,
-                                0.0,
-                                Color32::from_rgba_unmultiplied(80, 140, 255, 80),
-                            );
+                            // Highlight only the background behind the glyphs
+                            // (see paint_selection_mask) instead of tinting a
+                            // translucent veil over the text itself.
+                            selection_rects.push(r);
+                        }
+                        if !selection_rects.is_empty() {
+                            if let Some(dk) = drawn_key {
+                                let zoom_bits = view.zoom.to_bits();
+                                let cached_mask = view.selection_mask.take();
+                                let reusable = cached_mask.as_ref().is_some_and(|c| {
+                                    c.page == page_index
+                                        && c.start == start
+                                        && c.end == end
+                                        && c.zoom_bits == zoom_bits
+                                        && c.key == dk
+                                });
+                                if reusable {
+                                    view.selection_mask = cached_mask;
+                                    if let Some(c) = &view.selection_mask {
+                                        ui.painter().image(
+                                            c.texture.id(),
+                                            c.bbox_screen,
+                                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                            Color32::WHITE,
+                                        );
+                                    }
+                                } else if let Some(cached) = view.cache.get(&dk) {
+                                    if let Some((texture, bbox_screen)) = paint_selection_mask(
+                                        ui,
+                                        cached,
+                                        page_rect,
+                                        &selection_rects,
+                                    ) {
+                                        view.selection_mask = Some(SelectionMaskCache {
+                                            page: page_index,
+                                            start: start.clone(),
+                                            end: end.clone(),
+                                            zoom_bits,
+                                            key: dk,
+                                            bbox_screen,
+                                            texture,
+                                        });
+                                    }
+                                }
+                            }
                         }
                     }
                 }

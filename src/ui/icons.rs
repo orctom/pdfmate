@@ -22,6 +22,9 @@ pub enum Icon {
     ZoomOut,
     Close,
     Menu,
+    Sun,
+    Moon,
+    Eye,
 }
 
 /// Standard icon button with hover/press feedback and a tooltip.
@@ -184,6 +187,73 @@ pub fn draw(painter: &egui::Painter, icon: Icon, rect: egui::Rect, color: egui::
             for dy in [-0.16f32, 0.0, 0.16] {
                 painter.line_segment([p(-0.26, dy), p(0.26, dy)], stroke);
             }
+        }
+        Icon::Sun => {
+            painter.circle_stroke(c, 0.13 * s, stroke);
+            for k in 0..8 {
+                let angle = k as f32 * std::f32::consts::TAU / 8.0;
+                let (ca, sa) = (angle.cos(), angle.sin());
+                painter.line_segment(
+                    [
+                        egui::pos2(c.x + 0.20 * s * ca, c.y + 0.20 * s * sa),
+                        egui::pos2(c.x + 0.29 * s * ca, c.y + 0.29 * s * sa),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        Icon::Moon => {
+            // Crescent outline: outer arc around the center + inner arc of an
+            // offset circle, meeting at the two tips.
+            let r_out = 0.27 * s;
+            let tip_angle = 1.21; // radians (~69deg): where the crescent tips sit
+            let steps = 20;
+            let mut points: Vec<egui::Pos2> = Vec::new();
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                let angle = tip_angle + (std::f32::consts::TAU - 2.0 * tip_angle) * t;
+                points.push(egui::pos2(
+                    c.x + r_out * angle.cos(),
+                    c.y + r_out * angle.sin(),
+                ));
+            }
+            let inner_center = egui::pos2(c.x + 0.217 * s, c.y);
+            let r_in = 0.267 * s;
+            let tip = points[0];
+            let inner_tip = (tip.y - inner_center.y).atan2(tip.x - inner_center.x);
+            let a0 = inner_tip;
+            let a1 = std::f32::consts::TAU - inner_tip;
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                let angle = a0 + (a1 - a0) * t;
+                points.push(egui::pos2(
+                    inner_center.x + r_in * angle.cos(),
+                    inner_center.y + r_in * angle.sin(),
+                ));
+            }
+            painter.add(Shape::Path(PathShape::line(points, stroke)));
+        }
+        Icon::Eye => {
+            // Lens outline: two arcs meeting at the corners.
+            let w = 0.30 * s;
+            let bulge = 0.20 * s;
+            let mut points: Vec<egui::Pos2> = Vec::new();
+            let steps = 16;
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                let x = -w + 2.0 * w * t;
+                let y = -bulge * (1.0 - (t * 2.0 - 1.0) * (t * 2.0 - 1.0));
+                points.push(egui::pos2(c.x + x * s, c.y + y * s));
+            }
+            for i in (0..=steps).rev() {
+                let t = i as f32 / steps as f32;
+                let x = -w + 2.0 * w * t;
+                let y = bulge * (1.0 - (t * 2.0 - 1.0) * (t * 2.0 - 1.0));
+                points.push(egui::pos2(c.x + x * s, c.y + y * s));
+            }
+            painter.add(Shape::Path(PathShape::line(points, stroke)));
+            painter.circle_stroke(c, 0.09 * s, stroke);
+            painter.circle_filled(c, 0.045 * s, stroke.color);
         }
     }
 }
