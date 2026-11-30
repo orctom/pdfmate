@@ -489,31 +489,46 @@ fn paint_line_selection_mask(
         return None;
     }
 
-    // Opaque highlight over background pixels only. A device pixel is
-    // highlighted when ALL four of its corners land on light (background)
-    // bitmap pixels; any pixel touching a glyph (or its anti-aliased edge)
-    // stays transparent, so the text itself never changes appearance.
-    const BG_THRESHOLD: u32 = 3 * 200;
+    // The highlight alpha follows the page's background coverage: pure
+    // background -> opaque highlight, glyph pixels -> fully transparent, and
+    // anti-aliased edges blend continuously. Because the alpha is a fixed
+    // function of the bitmap (bilinear-sampled), nothing flips while
+    // dragging, so the text never changes appearance.
+    const BG_LUM: f32 = 720.0; // ~pure white background (3 * 240)
     let highlight = if dark_pages {
         // 夜间模式：页面背景已被压暗（约 rgb(40)），用深灰色高亮，与背景和浅色文字都拉开差距。
         Color32::from_rgb(85, 90, 100)
     } else {
         Color32::from_rgb(168, 203, 255)
     };
-    let to_bitmap = |sx: f32, sy: f32| -> (usize, usize) {
-        let bx = ((sx - page_rect.left()) * scale_x)
-            .floor()
-            .clamp(0.0, cached.width as f32 - 1.0) as usize;
-        let by = ((sy - page_rect.top()) * scale_y)
-            .floor()
-            .clamp(0.0, cached.height as f32 - 1.0) as usize;
-        (bx, by)
-    };
-    let is_background = |sx: f32, sy: f32| -> bool {
-        let (bx, by) = to_bitmap(sx, sy);
+
+    let width = cached.width as f32;
+    let height = cached.height as f32;
+    let texel_lum = |bx: usize, by: usize| -> f32 {
         let src = by * cached.width as usize * 4 + bx * 4;
-        cached.rgba[src] as u32 + cached.rgba[src + 1] as u32 + cached.rgba[src + 2] as u32
-            >= BG_THRESHOLD
+        (cached.rgba[src] as u32 + cached.rgba[src + 1] as u32 + cached.rgba[src + 2] as u32) as f32
+    };
+    // Bilinear luminance in bitmap space, matching how the page texture is
+    // sampled on screen.
+    let bilinear_lum = |fx: f32, fy: f32| -> f32 {
+        let x0 = fx.floor().clamp(0.0, width - 1.0);
+        let y0 = fy.floor().clamp(0.0, height - 1.0);
+        let x1 = (x0 + 1.0).min(width - 1.0);
+        let y1 = (y0 + 1.0).min(height - 1.0);
+        let tx = (fx - x0).clamp(0.0, 1.0);
+        let ty = (fy - y0).clamp(0.0, 1.0);
+        let l00 = texel_lum(x0 as usize, y0 as usize);
+        let l10 = texel_lum(x1 as usize, y0 as usize);
+        let l01 = texel_lum(x0 as usize, y1 as usize);
+        let l11 = texel_lum(x1 as usize, y1 as usize);
+        l00 * (1.0 - tx) * (1.0 - ty)
+            + l10 * tx * (1.0 - ty)
+            + l01 * (1.0 - tx) * ty
+            + l11 * tx * ty
+    };
+    let smoothstep = |e0: f32, e1: f32, x: f32| -> f32 {
+        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
     };
 
     let mut pixels = vec![0u8; w * h * 4];
@@ -521,16 +536,20 @@ fn paint_line_selection_mask(
         let dev_y = by0 * res + yi as f32 + 0.5;
         for xi in 0..w {
             let dev_x = bx0 * res + xi as f32 + 0.5;
-            let covered = is_background(dev_x / res, dev_y / res)
-                && is_background((dev_x + 1.0) / res, dev_y / res)
-                && is_background(dev_x / res, (dev_y + 1.0) / res)
-                && is_background((dev_x + 1.0) / res, (dev_y + 1.0) / res);
-            if covered {
+            let (fx, fy) = (
+                (dev_x / res - page_rect.left()) * scale_x,
+                (dev_y / res - page_rect.top()) * scale_y,
+            );
+            let coverage = (bilinear_lum(fx, fy) / BG_LUM).clamp(0.0, 1.0);
+            // Glyph-ish pixels (coverage below 0.45) stay fully transparent;
+            // near-background pixels ramp to opaque.
+            let alpha = (smoothstep(0.45, 0.95, coverage) * 255.0).round() as u8;
+            if alpha > 0 {
                 let dst = (yi * w + xi) * 4;
                 pixels[dst] = highlight.r();
                 pixels[dst + 1] = highlight.g();
                 pixels[dst + 2] = highlight.b();
-                pixels[dst + 3] = 255;
+                pixels[dst + 3] = alpha;
             }
         }
     }
@@ -538,7 +557,7 @@ fn paint_line_selection_mask(
     let image = ColorImage::from_rgba_unmultiplied([w, h], &pixels);
     let tex = ui
         .ctx()
-        .load_texture("selection-highlight", image, TextureOptions::NEAREST);
+        .load_texture("selection-highlight", image, TextureOptions::LINEAR);
     Some(tex)
 }
 
