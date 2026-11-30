@@ -52,6 +52,10 @@ pub fn show_bottom_bar(
     ui.horizontal(|ui| {
         ui.set_min_width(full_width);
 
+        // Theme selector: a custom dropdown (not egui::ComboBox) so the closed
+        // button and the option rows share the exact same icon+text layout.
+        // egui's ComboBox forces the popup width to the button width, which
+        // clipped the option cards.
         let theme_label = match theme {
             ThemePreference::Light => "日间",
             ThemePreference::Dark => "夜间",
@@ -62,74 +66,99 @@ pub fn show_bottom_bar(
             ThemePreference::Dark => Icon::Moon,
             ThemePreference::EyeCare => Icon::Eye,
         };
-        let combo_resp = egui::ComboBox::from_id_source("status_theme_combo")
-            .selected_text(format!("   {theme_label}"))
-            .width(96.0)
-            .show_ui(ui, |ui| {
-                ui.set_min_width(232.0); // 3 cards (72) + 2 gaps (8)
-                for (label, pref, icon) in [
-                    ("日间", ThemePreference::Light, Icon::Sun),
-                    ("夜间", ThemePreference::Dark, Icon::Moon),
-                    ("护眼", ThemePreference::EyeCare, Icon::Eye),
-                ] {
-                    let selected = theme == pref;
-                    // Option card: icon + label on one row, vertically
-                    // centered; the icon slot (with side padding) plus the
-                    // text slot span the full card width.
-                    let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(72.0, 30.0), egui::Sense::click());
-                    let resp = resp.on_hover_cursor(egui::CursorIcon::Default);
-                    let interact = ui.style().interact(&resp);
-                    let bg = if selected {
-                        ui.visuals().selection.bg_fill
-                    } else if resp.hovered() {
-                        interact.weak_bg_fill
-                    } else {
-                        egui::Color32::TRANSPARENT
-                    };
-                    ui.painter().rect_filled(rect, 4.0, bg);
-                    let color = if selected {
-                        ui.visuals().selection.stroke.color
-                    } else {
-                        ui.visuals().text_color()
-                    };
-                    let icon_w = 18.0;
-                    let icon_pad = 8.0;
-                    let icon_rect = egui::Rect::from_center_size(
-                        egui::pos2(rect.left() + icon_pad + icon_w / 2.0, rect.center().y),
-                        egui::vec2(icon_w, icon_w),
-                    );
-                    icons::draw(ui.painter(), icon, icon_rect, color);
-                    let text_slot = egui::Rect::from_min_max(
-                        egui::pos2(rect.left() + icon_pad + icon_w + icon_pad, rect.top()),
-                        egui::pos2(rect.right(), rect.bottom()),
-                    );
-                    ui.painter().text(
-                        egui::pos2(text_slot.center().x, rect.center().y),
-                        egui::Align2::CENTER_CENTER,
-                        label,
-                        egui::FontId::proportional(13.0),
-                        color,
-                    );
-                    if resp.clicked() {
-                        action.theme_selected = Some(pref);
-                    }
-                }
-            });
-        // Icon next to the selected theme on the combobox button itself.
-        {
-            let button_rect = combo_resp.response.rect;
-            let icon_rect = egui::Rect::from_center_size(
-                egui::pos2(button_rect.left() + 11.0, button_rect.center().y),
-                egui::vec2(14.0, 14.0),
-            );
-            icons::draw(
-                ui.painter(),
-                theme_icon,
-                icon_rect,
-                ui.visuals().text_color(),
-            );
+        let popup_id = ui.id().with("theme_dropdown_popup");
+        let is_open = ui.memory(|mem| mem.is_popup_open(popup_id));
+
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(124.0, 26.0), egui::Sense::click());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::Default);
+        let interact = ui.style().interact(&resp);
+        let bg = if is_open {
+            ui.visuals().widgets.open.bg_fill
+        } else if resp.hovered() {
+            interact.weak_bg_fill
+        } else {
+            ui.visuals().extreme_bg_color
+        };
+        ui.painter().rect_filled(rect, 4.0, bg);
+        let color = ui.visuals().text_color();
+        let icon_w = 16.0;
+        let icon_pad = 8.0;
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + icon_pad + icon_w / 2.0, rect.center().y),
+            egui::vec2(icon_w, icon_w),
+        );
+        icons::draw(ui.painter(), theme_icon, icon_rect, color);
+        let text_slot = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + icon_pad + icon_w + icon_pad, rect.top()),
+            egui::pos2(rect.right() - 16.0, rect.bottom()),
+        );
+        ui.painter().text(
+            egui::pos2(text_slot.center().x, rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            theme_label,
+            egui::FontId::proportional(13.0),
+            color,
+        );
+        let chevron_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 8.0, rect.center().y),
+            egui::vec2(10.0, 10.0),
+        );
+        icons::draw(ui.painter(), Icon::ChevronDown, chevron_rect, color);
+        if resp.clicked() {
+            ui.memory_mut(|mem| mem.toggle_popup(popup_id));
         }
+
+        egui::popup_above_or_below_widget(ui, popup_id, &resp, egui::AboveOrBelow::Below, |ui| {
+            let frame_margin = egui::Frame::popup(ui.style()).total_margin();
+            let row_w = 184.0 - frame_margin.sum().x;
+            for (label, pref, icon) in [
+                ("日间", ThemePreference::Light, Icon::Sun),
+                ("夜间", ThemePreference::Dark, Icon::Moon),
+                ("护眼", ThemePreference::EyeCare, Icon::Eye),
+            ] {
+                let selected = theme == pref;
+                // Option row: icon slot (side padding + icon) plus text slot
+                // span the full row width; both vertically centered.
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(row_w, 30.0), egui::Sense::click());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::Default);
+                let interact = ui.style().interact(&resp);
+                let bg = if selected {
+                    ui.visuals().selection.bg_fill
+                } else if resp.hovered() {
+                    interact.weak_bg_fill
+                } else {
+                    egui::Color32::TRANSPARENT
+                };
+                ui.painter().rect_filled(rect, 4.0, bg);
+                let color = if selected {
+                    ui.visuals().selection.stroke.color
+                } else {
+                    ui.visuals().text_color()
+                };
+                let icon_w = 18.0;
+                let icon_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.left() + icon_pad + icon_w / 2.0, rect.center().y),
+                    egui::vec2(icon_w, icon_w),
+                );
+                icons::draw(ui.painter(), icon, icon_rect, color);
+                let text_slot = egui::Rect::from_min_max(
+                    egui::pos2(rect.left() + icon_pad + icon_w + icon_pad, rect.top()),
+                    egui::pos2(rect.right(), rect.bottom()),
+                );
+                ui.painter().text(
+                    egui::pos2(text_slot.center().x, rect.center().y),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    egui::FontId::proportional(13.0),
+                    color,
+                );
+                if resp.clicked() {
+                    action.theme_selected = Some(pref);
+                    ui.memory_mut(|mem| mem.close_popup());
+                }
+            }
+        });
 
         // Right side: zoom controls + search (right-aligned)
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
