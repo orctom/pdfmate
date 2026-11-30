@@ -274,7 +274,11 @@ enum LinkTarget {
     Unsupported,
 }
 
-fn hit_test_link(links: &[crate::task::protocol::LinkAnnotation], page_x: f32, page_y: f32) -> Option<usize> {
+fn hit_test_link(
+    links: &[crate::task::protocol::LinkAnnotation],
+    page_x: f32,
+    page_y: f32,
+) -> Option<usize> {
     links.iter().position(|l| {
         let (x0, y0, x1, y1) = l.bounds_pt;
         page_x >= x0 && page_x <= x1 && page_y >= y0 && page_y <= y1
@@ -293,6 +297,14 @@ fn classify_link_target(link: &crate::task::protocol::LinkAnnotation) -> LinkTar
         return LinkTarget::ExternalUri(uri.to_string());
     }
     LinkTarget::Unsupported
+}
+
+fn should_cancel_link_click(press: egui::Pos2, release: egui::Pos2, threshold: f32) -> bool {
+    press.distance(release) > threshold
+}
+
+fn open_external_uri(uri: &str) -> Result<(), String> {
+    open::that_detached(uri).map_err(|e| e.to_string())
 }
 
 fn request_page_links_if_needed(view: &mut DocView, page_index: usize) {
@@ -388,6 +400,7 @@ struct DocView {
     link_inflight: HashSet<usize>,
     link_request_id: u64,
     pending_link: Option<PendingLink>,
+    status_notice: Option<String>,
 }
 
 pub struct PdfMateApp {
@@ -547,6 +560,7 @@ impl PdfMateApp {
                                         link_inflight: HashSet::new(),
                                         link_request_id: 0,
                                         pending_link: None,
+                                        status_notice: None,
                                     };
                                     let path_key = normalize_path_key(&view.path);
                                     self.app_state
@@ -1149,6 +1163,28 @@ mod tests {
         };
         assert_eq!(classify_link_target(&link), LinkTarget::InternalPage(2));
     }
+
+    #[test]
+    fn link_drag_threshold_cancels_activation() {
+        let press = egui::pos2(10.0, 10.0);
+        let release = egui::pos2(20.0, 10.0);
+        assert!(should_cancel_link_click(press, release, 5.0));
+        let near = egui::pos2(12.0, 11.0);
+        assert!(!should_cancel_link_click(press, near, 5.0));
+    }
+
+    #[test]
+    fn classify_external_http_link() {
+        let link = crate::task::protocol::LinkAnnotation {
+            bounds_pt: (0.0, 0.0, 1.0, 1.0),
+            target_page: None,
+            uri: "https://example.com".into(),
+        };
+        assert_eq!(
+            classify_link_target(&link),
+            LinkTarget::ExternalUri("https://example.com".to_string())
+        );
+    }
 }
 
 impl eframe::App for PdfMateApp {
@@ -1477,6 +1513,9 @@ impl eframe::App for PdfMateApp {
             }
             AppState::Ready(view) => {
                 doc_fatal = render_doc(ui, view);
+                if let Some(msg) = view.status_notice.take() {
+                    self.status_message = Some(msg);
+                }
             }
         });
         if let Some(message) = doc_fatal {
@@ -1585,7 +1624,6 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                 }
 
                 if let Some((page_index, page_rect)) = hit_page {
-                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Text);
                     let bounds = view.page_bounds_pt.get(page_index).copied().unwrap_or((
                         0.0,
                         0.0,
@@ -1595,40 +1633,100 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                     let page_x = (pos.x - page_rect.left()) / zoom + bounds.0;
                     let page_y = (pos.y - page_rect.top()) / zoom + bounds.1;
 
+                    request_page_links_if_needed(view, page_index);
+                    let link_hit = view
+                        .link_cache
+                        .get(&page_index)
+                        .and_then(|links| hit_test_link(links, page_x, page_y));
+                    if link_hit.is_some() {
+                        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+                    } else {
+                        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Text);
+                    }
+
                     if primary_pressed || double_clicked || triple_clicked {
                         request_page_text_if_needed(view, page_index);
-                        if let Some(page_text) = view.text_cache.get(&page_index).cloned() {
-                            if let Some(hit) = hit_test_page_text(&page_text, page_x, page_y) {
-                                if triple_clicked {
-                                    if let Some((s, e)) = select_line_at(&page_text, hit) {
+                        if triple_clicked || double_clicked {
+                            view.pending_link = None;
+                            if let Some(page_text) = view.text_cache.get(&page_index).cloned() {
+                                if let Some(hit) = hit_test_page_text(&page_text, page_x, page_y) {
+                                    if triple_clicked {
+                                        if let Some((s, e)) = select_line_at(&page_text, hit) {
+                                            view.selection = Some(SelectionState {
+                                                anchor: s,
+                                                focus: e,
+                                                selecting: false,
+                                            });
+                                        }
+                                    } else if let Some((s, e)) = select_word_at(&page_text, hit) {
                                         view.selection = Some(SelectionState {
                                             anchor: s,
                                             focus: e,
                                             selecting: false,
                                         });
                                     }
-                                } else if double_clicked {
-                                    if let Some((s, e)) = select_word_at(&page_text, hit) {
-                                        view.selection = Some(SelectionState {
-                                            anchor: s,
-                                            focus: e,
-                                            selecting: false,
-                                        });
-                                    }
-                                } else {
-                                    view.selection = Some(SelectionState {
-                                        anchor: hit.clone(),
-                                        focus: hit,
-                                        selecting: true,
-                                    });
                                 }
-                            } else if primary_pressed && !double_clicked && !triple_clicked {
+                            }
+                        } else if let Some(link_index) = link_hit {
+                            view.pending_link = Some(PendingLink {
+                                page_index,
+                                link_index,
+                                press_pos: pos,
+                            });
+                        } else if let Some(page_text) = view.text_cache.get(&page_index).cloned() {
+                            if let Some(hit) = hit_test_page_text(&page_text, page_x, page_y) {
+                                view.selection = Some(SelectionState {
+                                    anchor: hit.clone(),
+                                    focus: hit,
+                                    selecting: true,
+                                });
+                            } else {
                                 view.selection = None;
                             }
-                        } else if primary_pressed && !double_clicked && !triple_clicked {
+                        } else {
                             view.selection = None;
                         }
                     } else if response.dragged() && primary_down {
+                        if let Some(pending) = view.pending_link {
+                            if should_cancel_link_click(pending.press_pos, pos, 5.0) {
+                                let press_page = pending.page_index;
+                                view.pending_link = None;
+                                request_page_text_if_needed(view, press_page);
+                                if let Some(page_text) = view.text_cache.get(&press_page).cloned() {
+                                    let pbounds = view
+                                        .page_bounds_pt
+                                        .get(press_page)
+                                        .copied()
+                                        .unwrap_or((0.0, 0.0, 0.0, 0.0));
+                                    let mut p_rect = None;
+                                    if press_page < view.page_count.min(tops.len()) {
+                                        let ph = page_heights_screen[press_page];
+                                        let pw = view.page_sizes_pt[press_page].0 * zoom;
+                                        let px = rect.left() + ((rect.width() - pw) / 2.0).max(0.0);
+                                        let py = rect.top() + tops[press_page];
+                                        p_rect = Some(Rect::from_min_size(
+                                            Pos2::new(px, py),
+                                            Vec2::new(pw, ph),
+                                        ));
+                                    }
+                                    if let Some(pr) = p_rect {
+                                        let ppx =
+                                            (pending.press_pos.x - pr.left()) / zoom + pbounds.0;
+                                        let ppy =
+                                            (pending.press_pos.y - pr.top()) / zoom + pbounds.1;
+                                        if let Some(anchor) =
+                                            hit_test_page_text(&page_text, ppx, ppy)
+                                        {
+                                            view.selection = Some(SelectionState {
+                                                anchor: anchor.clone(),
+                                                focus: anchor,
+                                                selecting: true,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         let selecting = view
                             .selection
                             .as_ref()
@@ -1649,10 +1747,37 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                     }
                 } else if primary_pressed {
                     view.selection = None;
+                    view.pending_link = None;
                 }
             }
 
             if primary_released {
+                if let Some(pending) = view.pending_link.take() {
+                    if let Some(pos) = pointer_pos {
+                        if !should_cancel_link_click(pending.press_pos, pos, 5.0) {
+                            if let Some(links) = view.link_cache.get(&pending.page_index) {
+                                if let Some(link) = links.get(pending.link_index) {
+                                    match classify_link_target(link) {
+                                        LinkTarget::InternalPage(p) => {
+                                            view.scroll_to_page = Some(p);
+                                            view.pending_scroll_y = None;
+                                        }
+                                        LinkTarget::ExternalUri(uri) => {
+                                            if let Err(e) = open_external_uri(&uri) {
+                                                view.status_notice =
+                                                    Some(format!("Failed to open link: {e}"));
+                                            }
+                                        }
+                                        LinkTarget::Unsupported => {
+                                            view.status_notice =
+                                                Some("Link target unsupported".to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if let Some(sel) = view.selection.as_mut() {
                     sel.selecting = false;
                 }
