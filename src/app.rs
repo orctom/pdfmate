@@ -476,21 +476,23 @@ fn paint_line_selection_mask(
     let scale_x = cached.width as f32 / page_rect.width();
     let scale_y = cached.height as f32 / page_rect.height();
 
-    // Screen-space rect snapped to whole logical pixels so the mask edges are
-    // stable for a given line rect.
+    // Build the mask at device-pixel resolution so edges match the text's
+    // anti-aliasing on HiDPI displays.
+    let res = ui.ctx().pixels_per_point().round().max(1.0);
     let bx0 = line_rect.left().floor();
     let by0 = line_rect.top().floor();
     let bx1 = line_rect.right().ceil();
     let by1 = line_rect.bottom().ceil();
-    let w = (bx1 - bx0) as usize;
-    let h = (by1 - by0) as usize;
+    let w = ((bx1 - bx0) * res).ceil() as usize;
+    let h = ((by1 - by0) * res).ceil() as usize;
     if w == 0 || h == 0 {
         return None;
     }
 
-    // Opaque highlight over background pixels only; each screen pixel is
-    // classified against the page bitmap, so glyph pixels stay fully
-    // transparent and the text color is never altered.
+    // Opaque highlight over background pixels only. A device pixel is
+    // highlighted when ALL four of its corners land on light (background)
+    // bitmap pixels; any pixel touching a glyph (or its anti-aliased edge)
+    // stays transparent, so the text itself never changes appearance.
     const BG_THRESHOLD: u32 = 3 * 200;
     let highlight = if dark_pages {
         // 夜间模式：页面背景已被压暗（约 rgb(40)），用深灰色高亮，与背景和浅色文字都拉开差距。
@@ -498,22 +500,32 @@ fn paint_line_selection_mask(
     } else {
         Color32::from_rgb(168, 203, 255)
     };
-    let mut pixels = vec![0u8; w * h * 4];
-    let stride = cached.width as usize * 4;
-    for yi in 0..h {
-        let screen_y = by0 + yi as f32 + 0.5;
-        let by = ((screen_y - page_rect.top()) * scale_y)
+    let to_bitmap = |sx: f32, sy: f32| -> (usize, usize) {
+        let bx = ((sx - page_rect.left()) * scale_x)
+            .floor()
+            .clamp(0.0, cached.width as f32 - 1.0) as usize;
+        let by = ((sy - page_rect.top()) * scale_y)
             .floor()
             .clamp(0.0, cached.height as f32 - 1.0) as usize;
+        (bx, by)
+    };
+    let is_background = |sx: f32, sy: f32| -> bool {
+        let (bx, by) = to_bitmap(sx, sy);
+        let src = by * cached.width as usize * 4 + bx * 4;
+        cached.rgba[src] as u32 + cached.rgba[src + 1] as u32 + cached.rgba[src + 2] as u32
+            >= BG_THRESHOLD
+    };
+
+    let mut pixels = vec![0u8; w * h * 4];
+    for yi in 0..h {
+        let dev_y = by0 * res + yi as f32 + 0.5;
         for xi in 0..w {
-            let screen_x = bx0 + xi as f32 + 0.5;
-            let bx = ((screen_x - page_rect.left()) * scale_x)
-                .floor()
-                .clamp(0.0, cached.width as f32 - 1.0) as usize;
-            let src = by * stride + bx * 4;
-            let lum =
-                cached.rgba[src] as u32 + cached.rgba[src + 1] as u32 + cached.rgba[src + 2] as u32;
-            if lum >= BG_THRESHOLD {
+            let dev_x = bx0 * res + xi as f32 + 0.5;
+            let covered = is_background(dev_x / res, dev_y / res)
+                && is_background((dev_x + 1.0) / res, dev_y / res)
+                && is_background(dev_x / res, (dev_y + 1.0) / res)
+                && is_background((dev_x + 1.0) / res, (dev_y + 1.0) / res);
+            if covered {
                 let dst = (yi * w + xi) * 4;
                 pixels[dst] = highlight.r();
                 pixels[dst + 1] = highlight.g();
