@@ -96,6 +96,10 @@ where
         self.map.iter().map(|(k, e)| (k, &e.value))
     }
 
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&K, &mut V)> {
+        self.map.iter_mut().map(|(k, e)| (k, &mut e.value))
+    }
+
     pub fn len_bytes(&self) -> usize {
         self.total_bytes
     }

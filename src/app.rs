@@ -423,6 +423,7 @@ pub struct PdfMateApp {
     pending_restore: Option<ReadingState>,
     status_message: Option<String>,
     print_result_rx: Option<crossbeam_channel::Receiver<Result<(), crate::print::PrintError>>>,
+    last_dark_pages_effective: Option<bool>,
 }
 
 impl PdfMateApp {
@@ -444,6 +445,7 @@ impl PdfMateApp {
             pending_restore: None,
             status_message: None,
             print_result_rx: None,
+            last_dark_pages_effective: None,
         }
     }
 
@@ -1270,6 +1272,42 @@ mod tests {
         ));
         assert!(!effective_dark_mode(ThemePreference::System, None));
     }
+
+    #[test]
+    fn effective_dark_pages_follows_theme_and_override() {
+        assert!(effective_dark_pages(
+            ThemePreference::Dark,
+            Some(eframe::Theme::Dark),
+            None
+        ));
+        assert!(!effective_dark_pages(
+            ThemePreference::Light,
+            Some(eframe::Theme::Light),
+            None
+        ));
+        assert!(!effective_dark_pages(
+            ThemePreference::Dark,
+            Some(eframe::Theme::Dark),
+            Some(false)
+        ));
+        assert!(effective_dark_pages(
+            ThemePreference::Light,
+            Some(eframe::Theme::Light),
+            Some(true)
+        ));
+    }
+
+    #[test]
+    fn dark_pages_mapping_inverts_white_and_preserves_alpha() {
+        let mut rgba = vec![255, 255, 255, 200, 0, 0, 0, 128];
+        apply_dark_pages_to_rgba(&mut rgba);
+        // white -> dark (invert+hue rotate keeps grayscale)
+        assert!(rgba[0] < 10 && rgba[1] < 10 && rgba[2] < 10);
+        assert_eq!(rgba[3], 200);
+        // black -> light
+        assert!(rgba[4] > 245 && rgba[5] > 245 && rgba[6] > 245);
+        assert_eq!(rgba[7], 128);
+    }
 }
 
 impl eframe::App for PdfMateApp {
@@ -1401,6 +1439,17 @@ impl eframe::App for PdfMateApp {
                             }
                         }
                     });
+                    ui.separator();
+                    let effective = effective_dark_pages(
+                        self.app_state.theme,
+                        frame.info().system_theme,
+                        self.app_state.dark_pages_override,
+                    );
+                    if ui.selectable_label(effective, "Darken PDF Pages").clicked() {
+                        self.app_state.dark_pages_override = Some(!effective);
+                        self.persist_app_state();
+                        ui.close_menu();
+                    }
                 });
             });
         });
@@ -1680,6 +1729,20 @@ impl eframe::App for PdfMateApp {
             }
         }
 
+        let dark_pages = effective_dark_pages(
+            self.app_state.theme,
+            frame.info().system_theme,
+            self.app_state.dark_pages_override,
+        );
+        if self.last_dark_pages_effective != Some(dark_pages) {
+            if let AppState::Ready(view) = &mut self.state {
+                for (_, cached) in view.cache.iter_mut() {
+                    cached.texture = None;
+                }
+            }
+            self.last_dark_pages_effective = Some(dark_pages);
+        }
+
         egui::CentralPanel::default().show(ctx, |ui| match &mut self.state {
             AppState::Empty => {
                 ui.centered_and_justified(|ui| {
@@ -1697,7 +1760,7 @@ impl eframe::App for PdfMateApp {
                 });
             }
             AppState::Ready(view) => {
-                doc_fatal = render_doc(ui, view);
+                doc_fatal = render_doc(ui, view, dark_pages);
                 if let Some(msg) = view.status_notice.take() {
                     self.status_message = Some(msg);
                 }
@@ -1839,6 +1902,100 @@ fn apply_theme_preference(
     }
 }
 
+fn effective_dark_pages(
+    theme_pref: ThemePreference,
+    system_theme: Option<eframe::Theme>,
+    dark_pages_override: Option<bool>,
+) -> bool {
+    dark_pages_override.unwrap_or_else(|| effective_dark_mode(theme_pref, system_theme))
+}
+
+fn apply_dark_pages_to_rgba(rgba: &mut [u8]) {
+    for px in rgba.chunks_exact_mut(4) {
+        // invert
+        let mut r = 255u8.saturating_sub(px[0]);
+        let mut g = 255u8.saturating_sub(px[1]);
+        let mut b = 255u8.saturating_sub(px[2]);
+        // hue rotate 180deg
+        let (h, s, l) = rgb_to_hsl(r, g, b);
+        let h = (h + 0.5) % 1.0;
+        let (nr, ng, nb) = hsl_to_rgb(h, s, l);
+        r = nr;
+        g = ng;
+        b = nb;
+        px[0] = r;
+        px[1] = g;
+        px[2] = b;
+        // alpha unchanged
+    }
+}
+
+fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let rf = r as f32 / 255.0;
+    let gf = g as f32 / 255.0;
+    let bf = b as f32 / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let l = (max + min) / 2.0;
+    if (max - min).abs() < f32::EPSILON {
+        return (0.0, 0.0, l);
+    }
+    let d = max - min;
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let h = if (max - rf).abs() < f32::EPSILON {
+        ((gf - bf) / d + if gf < bf { 6.0 } else { 0.0 }) / 6.0
+    } else if (max - gf).abs() < f32::EPSILON {
+        ((bf - rf) / d + 2.0) / 6.0
+    } else {
+        ((rf - gf) / d + 4.0) / 6.0
+    };
+    (h, s, l)
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
+    if s.abs() < f32::EPSILON {
+        let v = (l * 255.0).round().clamp(0.0, 255.0) as u8;
+        return (v, v, v);
+    }
+    let q = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
+    let p = 2.0 * l - q;
+    let r = hue_to_rgb(p, q, h + 1.0 / 3.0);
+    let g = hue_to_rgb(p, q, h);
+    let b = hue_to_rgb(p, q, h - 1.0 / 3.0);
+    (
+        (r * 255.0).round().clamp(0.0, 255.0) as u8,
+        (g * 255.0).round().clamp(0.0, 255.0) as u8,
+        (b * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+fn hue_to_rgb(p: f32, q: f32, mut t: f32) -> f32 {
+    if t < 0.0 {
+        t += 1.0;
+    }
+    if t > 1.0 {
+        t -= 1.0;
+    }
+    if t < 1.0 / 6.0 {
+        return p + (q - p) * 6.0 * t;
+    }
+    if t < 1.0 / 2.0 {
+        return q;
+    }
+    if t < 2.0 / 3.0 {
+        return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+    }
+    p
+}
+
 fn format_file_size(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
@@ -1909,7 +2066,7 @@ fn render_toc_node(
     }
 }
 
-fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
+fn render_doc(ui: &mut egui::Ui, view: &mut DocView, dark_pages: bool) -> Option<String> {
     let mut fatal: Option<String> = None;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -2247,9 +2404,16 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView) -> Option<String> {
                 if let Some(k) = draw_key {
                     if let Some(cached) = view.cache.get_mut(&k) {
                         if cached.texture.is_none() {
+                            let rgba = if dark_pages {
+                                let mut buf = cached.rgba.clone();
+                                apply_dark_pages_to_rgba(&mut buf);
+                                buf
+                            } else {
+                                cached.rgba.clone()
+                            };
                             let image = ColorImage::from_rgba_unmultiplied(
                                 [cached.width as usize, cached.height as usize],
-                                &cached.rgba,
+                                &rgba,
                             );
                             let tex = ui.ctx().load_texture(
                                 format!("page-{}-{}", k.page_index, k.scale_bucket),
