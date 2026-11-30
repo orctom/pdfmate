@@ -467,6 +467,13 @@ fn request_page_text_if_needed(view: &mut DocView, page_index: usize) {
     });
 }
 
+#[derive(Clone, Copy)]
+struct ZoomAnchor {
+    /// Absolute screen y of the pointer when the zoom was requested.
+    pointer_y: f32,
+    old_zoom: f32,
+}
+
 struct DocView {
     path: PathBuf,
     page_count: usize,
@@ -486,6 +493,7 @@ struct DocView {
     toc_expanded: HashSet<u32>,
     scroll_to_page: Option<usize>,
     pending_scroll_y: Option<f32>,
+    zoom_anchor: Option<ZoomAnchor>,
     last_scroll_y: f32,
     search_input: String,
     active_query: Option<String>,
@@ -819,6 +827,7 @@ impl PdfMateApp {
                                         toc_expanded,
                                         scroll_to_page: None,
                                         pending_scroll_y: None,
+                                        zoom_anchor: None,
                                         last_scroll_y: 0.0,
                                         search_input: String::new(),
                                         active_query: None,
@@ -866,7 +875,7 @@ impl PdfMateApp {
                                             .unwrap_or(612.0)
                                             .max(1.0);
                                         let screen_w = ctx.screen_rect().width();
-                                        let sidebar_w = if view.toc_visible { 300.0 } else { 40.0 };
+                                        let sidebar_w = if view.toc_visible { 344.0 } else { 44.0 };
                                         let avail_w = (screen_w - sidebar_w).max(200.0);
                                         let fit =
                                             ((avail_w - 40.0) / page_w).clamp(MIN_ZOOM, MAX_ZOOM);
@@ -1210,6 +1219,12 @@ fn map_search_rect_to_screen(
     )
 }
 
+/// New scroll offset that keeps the content under `cursor_y` in place while
+/// the content scales by `ratio` (new_zoom / old_zoom).
+fn anchored_scroll_y(scroll_y: f32, cursor_y: f32, ratio: f32) -> f32 {
+    ((scroll_y + cursor_y) * ratio - cursor_y).max(0.0)
+}
+
 fn match_scroll_y(view: &DocView, page_index: usize, match_in_page: usize) -> Option<f32> {
     let matches = view.matches_by_page.get(&page_index)?;
     let r = matches.get(match_in_page)?;
@@ -1233,6 +1248,20 @@ mod tests {
     fn quantizes_zoom_to_bucket() {
         assert_eq!(scale_bucket_for_zoom(1.01), 100);
         assert_eq!(scale_bucket_for_zoom(1.26), 130);
+    }
+
+    #[test]
+    fn zoom_anchor_keeps_pointer_content_stable() {
+        let scroll_y = 400.0;
+        let cursor_y = 150.0;
+        let ratio = 2.0;
+        let new_scroll = anchored_scroll_y(scroll_y, cursor_y, ratio);
+        assert_eq!(new_scroll, (scroll_y + cursor_y) * ratio - cursor_y);
+    }
+
+    #[test]
+    fn zoom_anchor_clamps_at_top() {
+        assert_eq!(anchored_scroll_y(10.0, 50.0, 0.5), 0.0);
     }
 
     #[test]
@@ -1913,10 +1942,28 @@ impl eframe::App for PdfMateApp {
                                 })
                                 .collect();
                             for (id, title, full, active) in tabs_snapshot {
-                                let _resp = ui
-                                    .selectable_label(active, &title)
-                                    .on_hover_text(&full)
-                                    .on_hover_cursor(egui::CursorIcon::Default);
+                                let text = if active {
+                                    egui::RichText::new(&title).strong()
+                                } else {
+                                    egui::RichText::new(&title)
+                                };
+                                egui::Frame::none()
+                                    .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+                                    .rounding(4.0)
+                                    .fill(if active {
+                                        ui.visuals().selection.bg_fill
+                                    } else {
+                                        egui::Color32::TRANSPARENT
+                                    })
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Label::new(text)
+                                                .selectable(false)
+                                                .sense(egui::Sense::hover()),
+                                        )
+                                        .on_hover_text(&full)
+                                        .on_hover_cursor(egui::CursorIcon::Default);
+                                    });
                                 if ui
                                     .small_button("×")
                                     .on_hover_cursor(egui::CursorIcon::Default)
@@ -2103,7 +2150,7 @@ impl eframe::App for PdfMateApp {
                 let p = p.min(view.page_count.saturating_sub(1));
                 view.current_page = p;
                 view.scroll_to_page = Some(p);
-                view.pending_scroll_y = Some(0.0);
+                view.pending_scroll_y = None;
             }
         }
 
@@ -2121,7 +2168,7 @@ impl eframe::App for PdfMateApp {
                 };
                 view.current_page = target;
                 view.scroll_to_page = Some(target);
-                view.pending_scroll_y = Some(0.0);
+                view.pending_scroll_y = None;
             }
         }
 
@@ -2207,38 +2254,28 @@ impl eframe::App for PdfMateApp {
         let zoom_delta = ctx.input(|i| i.zoom_delta());
         let ctrl_scroll = ctx.input(|i| i.modifiers.ctrl && i.raw_scroll_delta.y != 0.0);
         let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
-        let panel_top = ctx.available_rect().top();
-        if (zoom_delta - 1.0).abs() > 0.001 {
-            if let Some(view) = self.active_doc_mut() {
-                let old_zoom = view.zoom;
-                let new_zoom = (view.zoom * zoom_delta).clamp(MIN_ZOOM, MAX_ZOOM);
-                if (new_zoom - old_zoom).abs() > f32::EPSILON {
-                    if let Some(pos) = pointer_pos {
-                        let cursor_y = (pos.y - panel_top).max(0.0);
-                        let content_y = view.last_scroll_y + cursor_y;
-                        view.last_scroll_y =
-                            (content_y * (new_zoom / old_zoom) - cursor_y).max(0.0);
-                        view.pending_scroll_y = Some(view.last_scroll_y);
-                        view.scroll_to_page = None;
-                    }
-                    view.zoom = new_zoom;
-                    view.pending_zoom = Some((view.zoom, Instant::now()));
-                }
-            }
+
+        let zoom_factor = if (zoom_delta - 1.0).abs() > 0.001 {
+            Some(zoom_delta)
         } else if ctrl_scroll {
             let delta = ctx.input(|i| i.raw_scroll_delta.y);
+            let step = (delta / 400.0).clamp(-0.5, 0.5);
+            Some((1.0 + step).clamp(0.5, 1.5))
+        } else {
+            None
+        };
+
+        if let Some(factor) = zoom_factor {
             if let Some(view) = self.active_doc_mut() {
                 let old_zoom = view.zoom;
-                let step = (delta / 400.0).clamp(-0.5, 0.5);
-                let factor = (1.0 + step).clamp(0.5, 1.5);
                 let new_zoom = (view.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
                 if (new_zoom - old_zoom).abs() > f32::EPSILON {
                     if let Some(pos) = pointer_pos {
-                        let cursor_y = (pos.y - panel_top).max(0.0);
-                        let content_y = view.last_scroll_y + cursor_y;
-                        view.last_scroll_y =
-                            (content_y * (new_zoom / old_zoom) - cursor_y).max(0.0);
-                        view.pending_scroll_y = Some(view.last_scroll_y);
+                        view.zoom_anchor = Some(ZoomAnchor {
+                            pointer_y: pos.y,
+                            old_zoom,
+                        });
+                        view.pending_scroll_y = None;
                         view.scroll_to_page = None;
                     }
                     view.zoom = new_zoom;
@@ -2273,8 +2310,20 @@ impl eframe::App for PdfMateApp {
                         .add_sized([32.0, 32.0], egui::SelectableLabel::new(toc_active, "☰"))
                         .on_hover_text("大纲");
                     if btn.clicked() {
-                        if let Some(view) = self.active_doc_mut() {
+                        let now_visible = if let Some(view) = self.active_doc_mut() {
                             view.toc_visible = !view.toc_visible;
+                            view.toc_visible
+                        } else {
+                            false
+                        };
+                        if now_visible {
+                            // Start each unfold at the compact default width instead of
+                            // reusing a previously dragged-wide panel.
+                            ui.ctx().data_mut(|d| {
+                                d.remove::<egui::containers::panel::PanelState>(egui::Id::new(
+                                    "toc_panel",
+                                ))
+                            });
                         }
                     }
                 });
@@ -2288,8 +2337,8 @@ impl eframe::App for PdfMateApp {
                     );
                     egui::SidePanel::left("toc_panel")
                         .resizable(true)
-                        .default_width(260.0)
-                        .width_range(22.5..=720.0)
+                        .default_width(300.0)
+                        .width_range(300.0..=720.0)
                         .show(ctx, |ui| {
                             ui.heading("大纲");
                             ui.separator();
@@ -2348,7 +2397,7 @@ impl eframe::App for PdfMateApp {
                     });
                 }
                 TabState::Ready(view) => {
-                    doc_fatal = render_doc(ui, view, dark_pages);
+                    doc_fatal = render_doc(ui, view, dark_pages, active_id.unwrap_or(0));
                     if let Some(msg) = view.status_notice.take() {
                         self.status_message = Some(msg);
                     }
@@ -2668,9 +2717,28 @@ fn render_toc_node(
     }
 }
 
-fn render_doc(ui: &mut egui::Ui, view: &mut DocView, dark_pages: bool) -> Option<String> {
+fn render_doc(
+    ui: &mut egui::Ui,
+    view: &mut DocView,
+    dark_pages: bool,
+    tab_id: u64,
+) -> Option<String> {
+    if let Some(anchor) = view.zoom_anchor.take() {
+        let viewport = ui.clip_rect();
+        let cursor_y = anchor.pointer_y - viewport.top();
+        if (0.0..=viewport.height()).contains(&cursor_y) {
+            let ratio = view.zoom / anchor.old_zoom;
+            let scroll_id = ui.make_persistent_id(egui::Id::new(("doc_scroll", tab_id)));
+            let mut state = egui::scroll_area::State::load(ui.ctx(), scroll_id).unwrap_or_default();
+            state.offset.y = anchored_scroll_y(state.offset.y, cursor_y, ratio);
+            state.store(ui.ctx(), scroll_id);
+        }
+    }
+
     let mut fatal: Option<String> = None;
     egui::ScrollArea::vertical()
+        .id_source(("doc_scroll", tab_id))
+        .animated(false)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let zoom = view.zoom;

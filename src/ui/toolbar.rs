@@ -121,19 +121,15 @@ pub fn show_bottom_bar(
         });
     });
 
-    // Center page controls (fix 4)
-    let center_rect = egui::Rect::from_center_size(
-        egui::pos2(bar_rect.center().x, bar_rect.center().y),
-        egui::vec2(320.0, bar_rect.height()),
-    );
-    ui.allocate_ui_at_rect(center_rect, |ui| {
-        ui.with_layout(
-            egui::Layout::from_main_dir_and_cross_align(
-                egui::Direction::LeftToRight,
-                egui::Align::Center,
-            )
-            .with_main_align(egui::Align::Center),
-            |ui| {
+    // Center page controls. Use an Area anchored at the exact bar center so the
+    // group width can change without shifting away from the center line.
+    egui::Area::new(egui::Id::new("status_page_nav"))
+        .order(egui::Order::Middle)
+        .fixed_pos(bar_rect.center())
+        .pivot(egui::Align2::CENTER_CENTER)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            ui.horizontal(|ui| {
                 if let Some((current, total_pages)) = page_info {
                     if icon_btn(ui, "⏮", "第一页").clicked() {
                         action.first_page = true;
@@ -183,9 +179,8 @@ pub fn show_bottom_bar(
                 } else {
                     ui.label("无文档");
                 }
-            },
-        );
-    });
+            });
+        });
 
     action
 }
