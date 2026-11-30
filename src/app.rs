@@ -68,6 +68,7 @@ fn open_or_activate_tab(
     (Some(id), true)
 }
 
+#[allow(dead_code)]
 fn close_tab_by_id(tabs: &mut Vec<Tab>, active_tab_id: &mut Option<u64>, tab_id: u64) {
     let Some(idx) = tabs.iter().position(|t| t.id == tab_id) else {
         return;
@@ -81,6 +82,7 @@ fn close_tab_by_id(tabs: &mut Vec<Tab>, active_tab_id: &mut Option<u64>, tab_id:
     }
 }
 
+#[allow(dead_code)]
 fn reorder_tab(tabs: &mut Vec<Tab>, from: usize, to: usize) {
     if from == to || from >= tabs.len() || to >= tabs.len() {
         return;
@@ -89,6 +91,7 @@ fn reorder_tab(tabs: &mut Vec<Tab>, from: usize, to: usize) {
     tabs.insert(to, tab);
 }
 
+#[allow(dead_code)]
 fn dedupe_paths(paths: &[String]) -> Vec<PathBuf> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -102,11 +105,11 @@ fn dedupe_paths(paths: &[String]) -> Vec<PathBuf> {
     out
 }
 
-enum AppState {
-    Empty,
-    Opening { path: PathBuf, worker: WorkerHandle },
-    Ready(Box<DocView>),
-    Error { message: String },
+fn tab_title(path: &Path) -> String {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| path.display().to_string())
 }
 
 struct CachedBitmap {
@@ -494,10 +497,11 @@ struct DocView {
 }
 
 pub struct PdfMateApp {
-    state: AppState,
+    tabs: Vec<Tab>,
+    active_tab_id: Option<u64>,
+    next_tab_id: u64,
     app_state: AppStateData,
     state_path: Option<PathBuf>,
-    pending_restore: Option<ReadingState>,
     status_message: Option<String>,
     print_result_rx: Option<crossbeam_channel::Receiver<Result<(), crate::print::PrintError>>>,
     last_dark_pages_effective: Option<bool>,
@@ -516,10 +520,11 @@ impl PdfMateApp {
             cc.integration_info.system_theme,
         );
         Self {
-            state: AppState::Empty,
+            tabs: Vec::new(),
+            active_tab_id: None,
+            next_tab_id: 1,
             app_state,
             state_path,
-            pending_restore: None,
             status_message: None,
             print_result_rx: None,
             last_dark_pages_effective: None,
@@ -533,6 +538,151 @@ impl PdfMateApp {
             .as_millis() as u64
     }
 
+    fn active_tab_index(&self) -> Option<usize> {
+        self.active_tab_id
+            .and_then(|id| self.tabs.iter().position(|t| t.id == id))
+    }
+
+    fn active_tab(&self) -> Option<&Tab> {
+        self.active_tab_index().and_then(|i| self.tabs.get(i))
+    }
+
+    fn active_tab_mut(&mut self) -> Option<&mut Tab> {
+        self.active_tab_index().and_then(|i| self.tabs.get_mut(i))
+    }
+
+    fn active_doc_mut(&mut self) -> Option<&mut DocView> {
+        match self.active_tab_mut().map(|t| &mut t.state) {
+            Some(TabState::Ready(view)) => Some(view.as_mut()),
+            _ => None,
+        }
+    }
+
+    fn persist_tabs_state(&mut self) {
+        self.app_state.open_tabs = self.tabs.iter().map(|t| tab_path_key(&t.path)).collect();
+        self.app_state.active_tab_path = self.active_tab().map(|t| tab_path_key(&t.path));
+        self.persist_app_state();
+    }
+
+    fn start_loading_tab(&mut self, tab_id: u64) {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return;
+        };
+        let path = self.tabs[idx].path.clone();
+        let worker = spawn_worker();
+        if let Err(e) = worker.cmd_tx.send(Command::Open(path.clone())) {
+            self.tabs[idx].state = TabState::Error {
+                message: format!("failed to send open command: {e}"),
+            };
+            return;
+        }
+        self.tabs[idx].state = TabState::Opening { worker };
+    }
+
+    fn save_active_reading_state(&mut self) {
+        let Some((path_key, rs)) = (|| {
+            let view = self.active_doc_mut()?;
+            Some((
+                normalize_path_key(&view.path),
+                ReadingState {
+                    page_index: view.current_page,
+                    scroll_y: view.last_scroll_y,
+                    zoom: view.zoom,
+                },
+            ))
+        })() else {
+            return;
+        };
+        self.app_state.set_reading_state(path_key, rs);
+        self.persist_app_state();
+    }
+
+    fn open_or_activate_path(&mut self, path: PathBuf) {
+        self.save_active_reading_state();
+        let (active, opened_new) = open_or_activate_tab(
+            &mut self.tabs,
+            &mut self.next_tab_id,
+            path.clone(),
+            self.active_tab_id,
+        );
+        self.active_tab_id = active;
+        if opened_new {
+            if let Some(id) = active {
+                self.start_loading_tab(id);
+            }
+            let path_key = tab_path_key(&path);
+            self.app_state.record_recent(path_key, Self::now_unix_ms());
+        } else if let Some(id) = active {
+            let is_pending = self
+                .tabs
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| matches!(t.state, TabState::Pending | TabState::Error { .. }))
+                .unwrap_or(false);
+            if is_pending {
+                self.start_loading_tab(id);
+            }
+        }
+        self.persist_tabs_state();
+    }
+
+    fn close_tab(&mut self, tab_id: u64) {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return;
+        };
+        if self.active_tab_id == Some(tab_id) {
+            self.save_active_reading_state();
+        }
+        let mut tab = self.tabs.remove(idx);
+        match &mut tab.state {
+            TabState::Ready(view) => {
+                let _ = view.worker.cmd_tx.send(Command::Close);
+                if let Some(join) = view.worker.join.take() {
+                    let _ = join.join();
+                }
+            }
+            TabState::Opening { worker } => {
+                let _ = worker.cmd_tx.send(Command::Close);
+                if let Some(join) = worker.join.take() {
+                    let _ = join.join();
+                }
+            }
+            TabState::Pending | TabState::Error { .. } => {}
+        }
+        if self.active_tab_id == Some(tab_id) {
+            self.active_tab_id = self
+                .tabs
+                .get(idx)
+                .or_else(|| idx.checked_sub(1).and_then(|i| self.tabs.get(i)))
+                .map(|t| t.id);
+            if let Some(id) = self.active_tab_id {
+                let pending = self
+                    .tabs
+                    .iter()
+                    .any(|t| t.id == id && matches!(t.state, TabState::Pending));
+                if pending {
+                    self.start_loading_tab(id);
+                }
+            }
+        }
+        self.persist_tabs_state();
+    }
+
+    fn switch_to_tab(&mut self, tab_id: u64) {
+        if self.active_tab_id == Some(tab_id) {
+            return;
+        }
+        self.save_active_reading_state();
+        self.active_tab_id = Some(tab_id);
+        let pending = self.tabs.iter().any(|t| {
+            t.id == tab_id && matches!(t.state, TabState::Pending | TabState::Error { .. })
+        });
+        if pending {
+            self.start_loading_tab(tab_id);
+        }
+        self.persist_tabs_state();
+    }
+
     fn persist_app_state(&self) {
         if let Some(path) = &self.state_path {
             if let Err(e) = save_state(path, &self.app_state) {
@@ -541,61 +691,18 @@ impl PdfMateApp {
         }
     }
 
-    fn save_current_reading_state(&mut self) {
-        if let AppState::Ready(view) = &self.state {
-            let path_key = normalize_path_key(&view.path);
-            let rs = ReadingState {
-                page_index: view.current_page,
-                scroll_y: view.last_scroll_y,
-                zoom: view.zoom,
-            };
-            self.app_state.set_reading_state(path_key, rs);
-        }
-    }
-
-    fn open_pdf(&mut self, path: PathBuf) {
-        self.save_current_reading_state();
-        self.close_current_doc();
-        let path_key = normalize_path_key(&path);
-        self.pending_restore = self.app_state.reading_state(&path_key);
-        let worker = spawn_worker();
-        if let Err(e) = worker.cmd_tx.send(Command::Open(path.clone())) {
-            self.state = AppState::Error {
-                message: format!("failed to send open command: {e}"),
-            };
-            self.persist_app_state();
-            return;
-        }
-        self.state = AppState::Opening { path, worker };
-    }
-
-    fn close_current_doc(&mut self) {
-        match std::mem::replace(&mut self.state, AppState::Empty) {
-            AppState::Ready(mut view) => {
-                let _ = view.worker.cmd_tx.send(Command::Close);
-                if let Some(join) = view.worker.join.take() {
-                    let _ = join.join();
-                }
-            }
-            AppState::Opening { mut worker, .. } => {
-                let _ = worker.cmd_tx.send(Command::Close);
-                if let Some(join) = worker.join.take() {
-                    let _ = join.join();
-                }
-            }
-            _ => {}
-        }
-        self.state = AppState::Empty;
-    }
-
     fn poll_worker(&mut self, ctx: &egui::Context) {
-        match std::mem::replace(&mut self.state, AppState::Empty) {
-            AppState::Opening { path, worker } => {
-                let mut worker_opt = Some(worker);
-                let mut local_state: Option<AppState> = None;
-                if let Some(w) = worker_opt.as_mut() {
+        let mut idx = 0;
+        while idx < self.tabs.len() {
+            let tab_id = self.tabs[idx].id;
+            let path = self.tabs[idx].path.clone();
+            let mut state = std::mem::replace(&mut self.tabs[idx].state, TabState::Pending);
+            match &mut state {
+                TabState::Opening { worker } => {
+                    let mut became_ready: Option<Box<DocView>> = None;
+                    let mut became_error: Option<String> = None;
                     loop {
-                        match w.event_rx.try_recv() {
+                        match worker.event_rx.try_recv() {
                             Ok(event) => match event {
                                 WorkerEvent::Opened {
                                     page_count,
@@ -605,9 +712,7 @@ impl PdfMateApp {
                                     toc,
                                 } => {
                                     if page_count == 0 || page_sizes_pt.is_empty() {
-                                        local_state = Some(AppState::Error {
-                                            message: "PDF has no pages".to_string(),
-                                        });
+                                        became_error = Some("PDF has no pages".to_string());
                                         break;
                                     }
                                     let mut toc_expanded = HashSet::new();
@@ -626,7 +731,7 @@ impl PdfMateApp {
                                         inflight: HashSet::new(),
                                         failed: HashSet::new(),
                                         cache: BitmapLruCache::new(DEFAULT_CACHE_BYTES),
-                                        worker: worker_opt.take().expect("worker present"),
+                                        worker: spawn_worker(), // placeholder, replaced below
                                         current_page: 0,
                                         toc,
                                         toc_visible: true,
@@ -660,7 +765,7 @@ impl PdfMateApp {
                                     let path_key = normalize_path_key(&view.path);
                                     self.app_state
                                         .record_recent(path_key.clone(), Self::now_unix_ms());
-                                    if let Some(restore) = self.pending_restore.take() {
+                                    if let Some(restore) = self.app_state.reading_state(&path_key) {
                                         let clamped = clamp_reading_state(
                                             restore, page_count, MIN_ZOOM, MAX_ZOOM,
                                         );
@@ -687,12 +792,21 @@ impl PdfMateApp {
                                             scale_bucket: view.render_zoom_bucket,
                                         });
                                     }
-                                    local_state = Some(AppState::Ready(Box::new(view)));
+                                    // move worker into view
+                                    let old_worker = std::mem::replace(worker, spawn_worker());
+                                    // shutdown the placeholder worker we just put in state
+                                    let mut placeholder = view.worker;
+                                    let _ = placeholder.cmd_tx.send(Command::Close);
+                                    if let Some(join) = placeholder.join.take() {
+                                        let _ = join.join();
+                                    }
+                                    view.worker = old_worker;
+                                    became_ready = Some(Box::new(view));
                                     ctx.request_repaint();
                                     break;
                                 }
                                 WorkerEvent::Fatal(msg) => {
-                                    local_state = Some(AppState::Error { message: msg });
+                                    became_error = Some(msg);
                                     break;
                                 }
                                 WorkerEvent::PageReady { .. } | WorkerEvent::PageFailed { .. } => {}
@@ -700,214 +814,215 @@ impl PdfMateApp {
                             },
                             Err(crossbeam_channel::TryRecvError::Empty) => break,
                             Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                                local_state = Some(AppState::Error {
-                                    message: "worker disconnected; please reopen the document"
-                                        .to_string(),
-                                });
+                                became_error = Some(
+                                    "worker disconnected; please reopen the document".to_string(),
+                                );
                                 break;
                             }
                         }
                     }
+                    if let Some(msg) = became_error {
+                        state = TabState::Error { message: msg };
+                    } else if let Some(view) = became_ready {
+                        state = TabState::Ready(view);
+                    } else {
+                        // keep Opening
+                    }
                 }
-                if let Some(s) = local_state {
-                    self.state = s;
-                } else if let Some(worker) = worker_opt.take() {
-                    self.state = AppState::Opening { path, worker };
-                } else {
-                    self.state = AppState::Error {
-                        message: "worker lost during open".to_string(),
-                    };
-                }
-            }
-            AppState::Ready(mut view) => {
-                let mut fatal: Option<String> = None;
-                loop {
-                    match view.worker.event_rx.try_recv() {
-                        Ok(event) => match event {
-                            WorkerEvent::Opened { .. } => {}
-                            WorkerEvent::PageReady { page, request_id } => {
-                                view.inflight.remove(&RenderKey {
-                                    page_index: page.page_index,
-                                    scale_bucket: page.scale_bucket,
-                                });
-                                if !is_current(request_id, view.request_id) {
-                                    continue;
-                                }
-                                let key = RenderKey {
-                                    page_index: page.page_index,
-                                    scale_bucket: page.scale_bucket,
-                                };
-                                view.failed.remove(&key);
-                                let bytes = page.rgba.len();
-                                let cached = CachedBitmap {
-                                    rgba: page.rgba,
-                                    width: page.width,
-                                    height: page.height,
-                                    texture: None,
-                                };
-                                let evicted = view.cache.put(key, cached, bytes);
-                                for (_, mut _ev) in evicted {
-                                    _ev.texture = None;
-                                }
-                                ctx.request_repaint();
-                            }
-                            WorkerEvent::PageFailed {
-                                key,
-                                request_id,
-                                error,
-                            } => {
-                                view.inflight.remove(&key);
-                                if is_current(request_id, view.request_id) {
-                                    view.failed.insert(key);
-                                    log::warn!("page render failed: {error}");
+                TabState::Ready(view) => {
+                    let mut fatal: Option<String> = None;
+                    loop {
+                        match view.worker.event_rx.try_recv() {
+                            Ok(event) => match event {
+                                WorkerEvent::Opened { .. } => {}
+                                WorkerEvent::PageReady { page, request_id } => {
+                                    view.inflight.remove(&RenderKey {
+                                        page_index: page.page_index,
+                                        scale_bucket: page.scale_bucket,
+                                    });
+                                    if !is_current(request_id, view.request_id) {
+                                        continue;
+                                    }
+                                    let key = RenderKey {
+                                        page_index: page.page_index,
+                                        scale_bucket: page.scale_bucket,
+                                    };
+                                    view.failed.remove(&key);
+                                    let bytes = page.rgba.len();
+                                    let cached = CachedBitmap {
+                                        rgba: page.rgba,
+                                        width: page.width,
+                                        height: page.height,
+                                        texture: None,
+                                    };
+                                    let evicted = view.cache.put(key, cached, bytes);
+                                    for (_, mut _ev) in evicted {
+                                        _ev.texture = None;
+                                    }
                                     ctx.request_repaint();
                                 }
-                            }
-                            WorkerEvent::Fatal(msg) => {
-                                fatal = Some(msg);
-                                break;
-                            }
-                            WorkerEvent::SearchStarted { search_id, .. } => {
-                                if search_event_is_current(search_id, view.search_id_counter) {
-                                    view.search_status = SearchStatus::Running;
-                                }
-                            }
-                            WorkerEvent::SearchPageResult {
-                                search_id,
-                                page_index,
-                                matches,
-                            } => {
-                                if search_event_is_current(search_id, view.search_id_counter)
-                                    && !matches.is_empty()
-                                {
-                                    let start_idx = view
-                                        .matches_by_page
-                                        .get(&page_index)
-                                        .map(|v| v.len())
-                                        .unwrap_or(0);
-                                    let page_matches =
-                                        view.matches_by_page.entry(page_index).or_default();
-                                    for (i, m) in matches.iter().enumerate() {
-                                        page_matches.push(*m);
-                                        view.global_matches.push((page_index, start_idx + i));
+                                WorkerEvent::PageFailed {
+                                    key,
+                                    request_id,
+                                    error,
+                                } => {
+                                    view.inflight.remove(&key);
+                                    if is_current(request_id, view.request_id) {
+                                        view.failed.insert(key);
+                                        log::warn!("page render failed: {error}");
+                                        ctx.request_repaint();
                                     }
-                                    view.search_total = view.global_matches.len();
-                                    if view.current_match.is_none() {
-                                        view.current_match = Some(0);
-                                        if let Some((p, mi)) = view.global_matches.first().copied()
-                                        {
-                                            if let Some(y) = match_scroll_y(&view, p, mi) {
-                                                view.pending_scroll_y = Some(y);
-                                                view.scroll_to_page = None;
-                                            } else {
-                                                view.scroll_to_page = Some(p);
+                                }
+                                WorkerEvent::Fatal(msg) => {
+                                    fatal = Some(msg);
+                                    break;
+                                }
+                                WorkerEvent::SearchStarted { search_id, .. } => {
+                                    if search_event_is_current(search_id, view.search_id_counter) {
+                                        view.search_status = SearchStatus::Running;
+                                    }
+                                }
+                                WorkerEvent::SearchPageResult {
+                                    search_id,
+                                    page_index,
+                                    matches,
+                                } => {
+                                    if search_event_is_current(search_id, view.search_id_counter)
+                                        && !matches.is_empty()
+                                    {
+                                        let start_idx = view
+                                            .matches_by_page
+                                            .get(&page_index)
+                                            .map(|v| v.len())
+                                            .unwrap_or(0);
+                                        let page_matches =
+                                            view.matches_by_page.entry(page_index).or_default();
+                                        for (i, m) in matches.iter().enumerate() {
+                                            page_matches.push(*m);
+                                            view.global_matches.push((page_index, start_idx + i));
+                                        }
+                                        view.search_total = view.global_matches.len();
+                                        if view.current_match.is_none() {
+                                            view.current_match = Some(0);
+                                            if let Some((p, mi)) =
+                                                view.global_matches.first().copied()
+                                            {
+                                                if let Some(y) = match_scroll_y(view, p, mi) {
+                                                    view.pending_scroll_y = Some(y);
+                                                    view.scroll_to_page = None;
+                                                } else {
+                                                    view.scroll_to_page = Some(p);
+                                                }
                                             }
                                         }
                                     }
                                 }
-                            }
-                            WorkerEvent::SearchFinished {
-                                search_id,
-                                total_matches,
-                                truncated,
-                            } => {
-                                if search_event_is_current(search_id, view.search_id_counter) {
-                                    view.search_status = SearchStatus::Done;
-                                    view.search_total = total_matches;
-                                    view.search_truncated = truncated;
+                                WorkerEvent::SearchFinished {
+                                    search_id,
+                                    total_matches,
+                                    truncated,
+                                } => {
+                                    if search_event_is_current(search_id, view.search_id_counter) {
+                                        view.search_status = SearchStatus::Done;
+                                        view.search_total = total_matches;
+                                        view.search_truncated = truncated;
+                                    }
                                 }
-                            }
-                            WorkerEvent::SearchCancelled { search_id } => {
-                                if search_event_is_current(search_id, view.search_id_counter) {
-                                    view.search_status = SearchStatus::Cancelled;
+                                WorkerEvent::SearchCancelled { search_id } => {
+                                    if search_event_is_current(search_id, view.search_id_counter) {
+                                        view.search_status = SearchStatus::Cancelled;
+                                    }
                                 }
-                            }
-                            WorkerEvent::SearchFailed { search_id, message } => {
-                                if search_event_is_current(search_id, view.search_id_counter) {
-                                    view.search_status = SearchStatus::Failed(message);
+                                WorkerEvent::SearchFailed { search_id, message } => {
+                                    if search_event_is_current(search_id, view.search_id_counter) {
+                                        view.search_status = SearchStatus::Failed(message);
+                                    }
                                 }
-                            }
-                            WorkerEvent::PageTextReady {
-                                request_id: _,
-                                text,
-                            } => {
-                                if view.text_inflight.remove(&text.page_index) {
-                                    view.text_cache.insert(text.page_index, text);
-                                    let selected_pages = view
-                                        .selection
-                                        .as_ref()
-                                        .map(|s| {
-                                            let (start, end) =
-                                                ordered_text_pos(s.anchor.clone(), s.focus.clone());
-                                            (start.page..=end.page).collect::<HashSet<usize>>()
-                                        })
-                                        .unwrap_or_default();
-                                    evict_text_cache(&mut view.text_cache, &selected_pages, 32);
+                                WorkerEvent::PageTextReady {
+                                    request_id: _,
+                                    text,
+                                } => {
+                                    if view.text_inflight.remove(&text.page_index) {
+                                        view.text_cache.insert(text.page_index, text);
+                                        let selected_pages = view
+                                            .selection
+                                            .as_ref()
+                                            .map(|s| {
+                                                let (start, end) = ordered_text_pos(
+                                                    s.anchor.clone(),
+                                                    s.focus.clone(),
+                                                );
+                                                (start.page..=end.page).collect::<HashSet<usize>>()
+                                            })
+                                            .unwrap_or_default();
+                                        evict_text_cache(&mut view.text_cache, &selected_pages, 32);
+                                    }
                                 }
-                            }
-                            WorkerEvent::PageTextFailed {
-                                request_id: _,
-                                page_index,
-                                message,
-                            } => {
-                                if view.text_inflight.remove(&page_index) {
-                                    log::warn!("page text failed: {page_index}: {message}");
+                                WorkerEvent::PageTextFailed {
+                                    request_id: _,
+                                    page_index,
+                                    message,
+                                } => {
+                                    if view.text_inflight.remove(&page_index) {
+                                        log::warn!("page text failed: {page_index}: {message}");
+                                    }
                                 }
-                            }
-                            WorkerEvent::PageLinksReady {
-                                request_id: _,
-                                page_index,
-                                links,
-                            } => {
-                                if accept_link_response(&mut view.link_inflight, page_index) {
-                                    view.link_cache.insert(page_index, links);
+                                WorkerEvent::PageLinksReady {
+                                    request_id: _,
+                                    page_index,
+                                    links,
+                                } => {
+                                    if accept_link_response(&mut view.link_inflight, page_index) {
+                                        view.link_cache.insert(page_index, links);
+                                    }
                                 }
-                            }
-                            WorkerEvent::PageLinksFailed {
-                                request_id: _,
-                                page_index,
-                                message,
-                            } => {
-                                if accept_link_response(&mut view.link_inflight, page_index) {
-                                    log::warn!("page links failed: {page_index}: {message}");
+                                WorkerEvent::PageLinksFailed {
+                                    request_id: _,
+                                    page_index,
+                                    message,
+                                } => {
+                                    if accept_link_response(&mut view.link_inflight, page_index) {
+                                        log::warn!("page links failed: {page_index}: {message}");
+                                    }
                                 }
-                            }
-                            WorkerEvent::DocumentPropertiesReady { request_id, props } => {
-                                if request_id == view.properties_request_id {
-                                    view.properties_loading = false;
-                                    view.properties = Some(props);
+                                WorkerEvent::DocumentPropertiesReady { request_id, props } => {
+                                    if request_id == view.properties_request_id {
+                                        view.properties_loading = false;
+                                        view.properties = Some(props);
+                                    }
                                 }
-                            }
-                            WorkerEvent::DocumentPropertiesFailed {
-                                request_id,
-                                message,
-                            } => {
-                                if request_id == view.properties_request_id {
-                                    view.properties_loading = false;
-                                    log::warn!("document properties failed: {message}");
-                                    view.status_notice = Some(format!(
-                                        "Failed to load document properties: {message}"
-                                    ));
+                                WorkerEvent::DocumentPropertiesFailed {
+                                    request_id,
+                                    message,
+                                } => {
+                                    if request_id == view.properties_request_id {
+                                        view.properties_loading = false;
+                                        log::warn!("document properties failed: {message}");
+                                        view.status_notice = Some(format!(
+                                            "Failed to load document properties: {message}"
+                                        ));
+                                    }
                                 }
+                            },
+                            Err(crossbeam_channel::TryRecvError::Empty) => break,
+                            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                                fatal = Some(
+                                    "worker disconnected; please reopen the document".to_string(),
+                                );
+                                break;
                             }
-                        },
-                        Err(crossbeam_channel::TryRecvError::Empty) => break,
-                        Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                            fatal =
-                                Some("worker disconnected; please reopen the document".to_string());
-                            break;
                         }
                     }
+                    if let Some(msg) = fatal {
+                        state = TabState::Error { message: msg };
+                    }
                 }
-                if let Some(msg) = fatal {
-                    self.state = AppState::Error { message: msg };
-                } else {
-                    self.state = AppState::Ready(view);
-                }
+                TabState::Pending | TabState::Error { .. } => {}
             }
-            other => {
-                self.state = other;
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                tab.state = state;
             }
+            idx += 1;
         }
     }
 }
@@ -1381,6 +1496,12 @@ mod tests {
     }
 
     #[test]
+    fn tab_title_uses_filename() {
+        let title = tab_title(&PathBuf::from("/tmp/report.pdf"));
+        assert_eq!(title, "report.pdf");
+    }
+
+    #[test]
     fn open_or_activate_dedupes_by_path() {
         let mut tabs = vec![Tab {
             id: 1,
@@ -1398,9 +1519,21 @@ mod tests {
     #[test]
     fn close_tab_selects_right_then_left() {
         let mut tabs = vec![
-            Tab { id: 1, path: PathBuf::from("/a.pdf"), state: TabState::Pending },
-            Tab { id: 2, path: PathBuf::from("/b.pdf"), state: TabState::Pending },
-            Tab { id: 3, path: PathBuf::from("/c.pdf"), state: TabState::Pending },
+            Tab {
+                id: 1,
+                path: PathBuf::from("/a.pdf"),
+                state: TabState::Pending,
+            },
+            Tab {
+                id: 2,
+                path: PathBuf::from("/b.pdf"),
+                state: TabState::Pending,
+            },
+            Tab {
+                id: 3,
+                path: PathBuf::from("/c.pdf"),
+                state: TabState::Pending,
+            },
         ];
         let mut active = Some(2u64);
         close_tab_by_id(&mut tabs, &mut active, 2);
@@ -1436,8 +1569,8 @@ mod tests {
 
 impl eframe::App for PdfMateApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.save_current_reading_state();
-        self.persist_app_state();
+        self.save_active_reading_state();
+        self.persist_tabs_state();
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -1461,11 +1594,6 @@ impl eframe::App for PdfMateApp {
             }
         }
 
-        // Handle opening transition separately
-        if let AppState::Opening { .. } = &self.state {
-            // This case is handled below by restructuring - should not occur.
-        }
-
         // Top toolbar
         let mut open_clicked = false;
         let mut zoom_in = false;
@@ -1482,6 +1610,8 @@ impl eframe::App for PdfMateApp {
         let mut print_clicked = false;
         let mut properties_clicked = false;
         let mut theme_selected: Option<ThemePreference> = None;
+        let mut switch_tab: Option<u64> = None;
+        let mut close_tab_id: Option<u64> = None;
 
         let recent_files: Vec<String> = self
             .app_state
@@ -1490,8 +1620,8 @@ impl eframe::App for PdfMateApp {
             .map(|f| f.path.clone())
             .collect();
         let mut dummy_search = String::new();
-        let search_status = match &self.state {
-            AppState::Ready(view) => search_status_text(view),
+        let search_status = match self.active_tab().map(|t| &t.state) {
+            Some(TabState::Ready(view)) => search_status_text(view),
             _ => String::new(),
         };
 
@@ -1534,12 +1664,25 @@ impl eframe::App for PdfMateApp {
                         }
                     });
                     ui.separator();
-                    let has_doc = matches!(self.state, AppState::Ready(_));
+                    let has_doc = matches!(
+                        self.active_tab().map(|t| &t.state),
+                        Some(TabState::Ready(_))
+                    );
                     if ui
                         .add_enabled(has_doc, egui::Button::new("Properties..."))
                         .clicked()
                     {
                         properties_clicked = true;
+                        ui.close_menu();
+                    }
+                    let has_tab = self.active_tab_id.is_some();
+                    if ui
+                        .add_enabled(has_tab, egui::Button::new("Close Tab"))
+                        .clicked()
+                    {
+                        if let Some(id) = self.active_tab_id {
+                            close_tab_id = Some(id);
+                        }
                         ui.close_menu();
                     }
                     ui.separator();
@@ -1567,9 +1710,40 @@ impl eframe::App for PdfMateApp {
             });
         });
 
+        if !self.tabs.is_empty() {
+            egui::TopBottomPanel::top("tab_bar").show(ctx, |ui| {
+                egui::ScrollArea::horizontal().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let tabs_snapshot: Vec<(u64, String, String, bool)> = self
+                            .tabs
+                            .iter()
+                            .map(|t| {
+                                (
+                                    t.id,
+                                    tab_title(&t.path),
+                                    t.path.display().to_string(),
+                                    self.active_tab_id == Some(t.id),
+                                )
+                            })
+                            .collect();
+                        for (id, title, full, active) in tabs_snapshot {
+                            let resp = ui.selectable_label(active, &title).on_hover_text(full);
+                            if resp.clicked() {
+                                switch_tab = Some(id);
+                            }
+                            if ui.small_button("×").clicked() {
+                                close_tab_id = Some(id);
+                            }
+                            ui.separator();
+                        }
+                    });
+                });
+            });
+        }
+
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
-            let action = match &mut self.state {
-                AppState::Ready(view) => show_toolbar(
+            let action = match self.active_tab_mut().map(|t| &mut t.state) {
+                Some(TabState::Ready(view)) => show_toolbar(
                     ui,
                     Some((view.current_page + 1, view.page_count)),
                     view.zoom,
@@ -1603,7 +1777,12 @@ impl eframe::App for PdfMateApp {
             print_clicked = action.print;
 
             let cmd_i = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::I));
-            if cmd_i && matches!(self.state, AppState::Ready(_)) {
+            if cmd_i
+                && matches!(
+                    self.active_tab().map(|t| &t.state),
+                    Some(TabState::Ready(_))
+                )
+            {
                 properties_clicked = true;
             }
             if let Some(pref) = theme_selected {
@@ -1616,12 +1795,26 @@ impl eframe::App for PdfMateApp {
             }
         });
 
+        if let Some(id) = close_tab_id.take() {
+            self.close_tab(id);
+        }
+        if let Some(id) = switch_tab.take() {
+            self.switch_to_tab(id);
+        }
+
+        let cmd_w = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::W));
+        if cmd_w {
+            if let Some(id) = self.active_tab_id {
+                self.close_tab(id);
+            }
+        }
+
         let copy_pressed = ctx.input(|i| {
             (i.modifiers.command && i.key_pressed(egui::Key::C))
                 || i.events.iter().any(|e| matches!(e, egui::Event::Copy))
         });
         if copy_pressed && !ctx.wants_keyboard_input() {
-            if let AppState::Ready(view) = &self.state {
+            if let Some(TabState::Ready(view)) = self.active_tab().map(|t| &t.state) {
                 if let Some(text) = selected_text_for_view(view) {
                     ctx.copy_text(text);
                 }
@@ -1634,7 +1827,7 @@ impl eframe::App for PdfMateApp {
                 .pick_file()
             {
                 self.status_message = None;
-                self.open_pdf(path);
+                self.open_or_activate_path(path);
             }
         }
 
@@ -1642,7 +1835,7 @@ impl eframe::App for PdfMateApp {
             let p = PathBuf::from(&recent_path);
             if p.exists() {
                 self.status_message = None;
-                self.open_pdf(p);
+                self.open_or_activate_path(p);
             } else {
                 self.app_state.remove_recent(&recent_path);
                 self.persist_app_state();
@@ -1663,19 +1856,19 @@ impl eframe::App for PdfMateApp {
         }
 
         if retry_failed {
-            if let AppState::Ready(view) = &mut self.state {
+            if let Some(view) = self.active_doc_mut() {
                 view.failed.clear();
             }
         }
 
         if toggle_toc {
-            if let AppState::Ready(view) = &mut self.state {
+            if let Some(view) = self.active_doc_mut() {
                 view.toc_visible = !view.toc_visible;
             }
         }
 
         if properties_clicked {
-            if let AppState::Ready(view) = &mut self.state {
+            if let Some(view) = self.active_doc_mut() {
                 view.properties_open = true;
                 if view.properties.is_none() && !view.properties_loading {
                     view.properties_request_id += 1;
@@ -1692,7 +1885,7 @@ impl eframe::App for PdfMateApp {
         if print_clicked {
             if self.print_result_rx.is_some() {
                 self.status_message = Some("Print already in progress".to_string());
-            } else if let AppState::Ready(view) = &self.state {
+            } else if let Some(TabState::Ready(view)) = self.active_tab().map(|t| &t.state) {
                 let req = crate::print::PrintRequest {
                     path: view.path.clone(),
                     current_page: view.current_page,
@@ -1716,7 +1909,7 @@ impl eframe::App for PdfMateApp {
         }
 
         if search_submit || search_next || search_prev {
-            if let AppState::Ready(view) = &mut self.state {
+            if let Some(view) = self.active_doc_mut() {
                 let input = view.search_input.clone();
                 if input.trim().is_empty() {
                     view.active_query = None;
@@ -1772,20 +1965,20 @@ impl eframe::App for PdfMateApp {
         }
 
         if zoom_in {
-            if let AppState::Ready(view) = &mut self.state {
+            if let Some(view) = self.active_doc_mut() {
                 view.zoom = (view.zoom + ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
                 view.pending_zoom = Some((view.zoom, Instant::now()));
             }
         }
         if zoom_out {
-            if let AppState::Ready(view) = &mut self.state {
+            if let Some(view) = self.active_doc_mut() {
                 view.zoom = (view.zoom - ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
                 view.pending_zoom = Some((view.zoom, Instant::now()));
             }
         }
         if fit_width {
             let available_width = ctx.available_rect().width().max(100.0);
-            if let AppState::Ready(view) = &mut self.state {
+            if let Some(view) = self.active_doc_mut() {
                 if let Some((w, _)) = view.page_sizes_pt.first() {
                     let target = (available_width - 40.0) / (*w).max(1.0);
                     view.zoom = target.clamp(MIN_ZOOM, MAX_ZOOM);
@@ -1797,7 +1990,7 @@ impl eframe::App for PdfMateApp {
         let ctrl_wheel = ctx.input(|i| i.modifiers.ctrl && i.raw_scroll_delta.y != 0.0);
         if ctrl_wheel {
             let delta = ctx.input(|i| i.raw_scroll_delta.y);
-            if let AppState::Ready(view) = &mut self.state {
+            if let Some(view) = self.active_doc_mut() {
                 let factor = if delta > 0.0 { 1.1 } else { 1.0 / 1.1 };
                 view.zoom = (view.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
                 view.pending_zoom = Some((view.zoom, Instant::now()));
@@ -1809,7 +2002,7 @@ impl eframe::App for PdfMateApp {
         // Main panel
         let mut doc_fatal: Option<String> = None;
 
-        if let AppState::Ready(view) = &mut self.state {
+        if let Some(view) = self.active_doc_mut() {
             if view.toc_visible {
                 let active_id =
                     crate::ui::toc::active_toc_id(&view.toc, view.current_page, view.page_count);
@@ -1844,7 +2037,7 @@ impl eframe::App for PdfMateApp {
 
         let dark_pages = effective_dark_pages(self.app_state.theme, frame.info().system_theme);
         if self.last_dark_pages_effective != Some(dark_pages) {
-            if let AppState::Ready(view) = &mut self.state {
+            if let Some(view) = self.active_doc_mut() {
                 for (_, cached) in view.cache.iter_mut() {
                     cached.texture = None;
                 }
@@ -1852,36 +2045,46 @@ impl eframe::App for PdfMateApp {
             self.last_dark_pages_effective = Some(dark_pages);
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| match &mut self.state {
-            AppState::Empty => {
+        let active_id = self.active_tab_id;
+        let active_idx = active_id.and_then(|id| self.tabs.iter().position(|t| t.id == id));
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let Some(idx) = active_idx else {
                 ui.centered_and_justified(|ui| {
                     ui.label("Open a PDF to begin.");
                 });
-            }
-            AppState::Opening { path, .. } => {
-                ui.centered_and_justified(|ui| {
-                    ui.label(format!("Opening {}...", path.display()));
-                });
-            }
-            AppState::Error { message } => {
-                ui.centered_and_justified(|ui| {
-                    ui.colored_label(Color32::RED, format!("Error: {message}"));
-                });
-            }
-            AppState::Ready(view) => {
-                doc_fatal = render_doc(ui, view, dark_pages);
-                if let Some(msg) = view.status_notice.take() {
-                    self.status_message = Some(msg);
+                return;
+            };
+            match &mut self.tabs[idx].state {
+                TabState::Pending | TabState::Opening { .. } => {
+                    let path = self.tabs[idx].path.display().to_string();
+                    ui.centered_and_justified(|ui| {
+                        ui.label(format!("Opening {}...", path));
+                    });
+                }
+                TabState::Error { message } => {
+                    ui.centered_and_justified(|ui| {
+                        ui.colored_label(Color32::RED, format!("Error: {message}"));
+                    });
+                }
+                TabState::Ready(view) => {
+                    doc_fatal = render_doc(ui, view, dark_pages);
+                    if let Some(msg) = view.status_notice.take() {
+                        self.status_message = Some(msg);
+                    }
                 }
             }
         });
 
-        if let AppState::Ready(view) = &mut self.state {
+        if let Some(view) = self.active_doc_mut() {
             render_properties_modal(ctx, view);
         }
 
         if let Some(message) = doc_fatal {
-            self.state = AppState::Error { message };
+            if let Some(id) = self.active_tab_id {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.state = TabState::Error { message };
+                }
+            }
         }
 
         ctx.request_repaint_after(Duration::from_millis(16));
@@ -2661,7 +2864,7 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView, dark_pages: bool) -> Option
 
 impl PdfMateApp {
     fn apply_pending_zoom(&mut self) {
-        if let AppState::Ready(view) = &mut self.state {
+        if let Some(view) = self.active_doc_mut() {
             if let Some((z, at)) = view.pending_zoom {
                 if at.elapsed() >= Duration::from_millis(ZOOM_DEBOUNCE_MS) {
                     let new_bucket = scale_bucket_for_zoom(z);
