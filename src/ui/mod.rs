@@ -1,3 +1,4 @@
+pub mod highlight_gl;
 pub mod icons;
 #[cfg(target_os = "macos")]
 pub mod macos_menu;

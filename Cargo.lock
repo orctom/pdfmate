@@ -3331,6 +3331,7 @@ dependencies = [
  "dirs 5.0.1",
  "eframe",
  "egui",
+ "egui_glow",
  "env_logger",
  "log",
  "muda",

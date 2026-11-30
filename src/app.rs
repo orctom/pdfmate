@@ -459,108 +459,6 @@ fn merge_selection_rects(mut rects: Vec<egui::Rect>) -> Vec<egui::Rect> {
 /// changes color: the highlight is composited as a mask texture that is
 /// transparent over glyph (dark) pixels and opaque highlight over background
 /// (light) pixels, so the text color itself is never altered.
-fn paint_line_selection_mask(
-    ui: &mut egui::Ui,
-    cached: &CachedBitmap,
-    page_rect: egui::Rect,
-    line_rect: egui::Rect,
-    dark_pages: bool,
-) -> Option<TextureHandle> {
-    if cached.width == 0
-        || cached.height == 0
-        || page_rect.width() <= 0.0
-        || page_rect.height() <= 0.0
-    {
-        return None;
-    }
-    let scale_x = cached.width as f32 / page_rect.width();
-    let scale_y = cached.height as f32 / page_rect.height();
-
-    // Build the mask at device-pixel resolution so edges match the text's
-    // anti-aliasing on HiDPI displays.
-    let res = ui.ctx().pixels_per_point().round().max(1.0);
-    let bx0 = line_rect.left().floor();
-    let by0 = line_rect.top().floor();
-    let bx1 = line_rect.right().ceil();
-    let by1 = line_rect.bottom().ceil();
-    let w = ((bx1 - bx0) * res).ceil() as usize;
-    let h = ((by1 - by0) * res).ceil() as usize;
-    if w == 0 || h == 0 {
-        return None;
-    }
-
-    // The highlight alpha follows the page's background coverage: pure
-    // background -> opaque highlight, glyph pixels -> fully transparent, and
-    // anti-aliased edges blend continuously. Because the alpha is a fixed
-    // function of the bitmap (bilinear-sampled), nothing flips while
-    // dragging, so the text never changes appearance.
-    const BG_LUM: f32 = 720.0; // ~pure white background (3 * 240)
-    let highlight = if dark_pages {
-        // 夜间模式：页面背景已被压暗（约 rgb(40)），用深灰色高亮，与背景和浅色文字都拉开差距。
-        Color32::from_rgb(85, 90, 100)
-    } else {
-        Color32::from_rgb(168, 203, 255)
-    };
-
-    let width = cached.width as f32;
-    let height = cached.height as f32;
-    let texel_lum = |bx: usize, by: usize| -> f32 {
-        let src = by * cached.width as usize * 4 + bx * 4;
-        (cached.rgba[src] as u32 + cached.rgba[src + 1] as u32 + cached.rgba[src + 2] as u32) as f32
-    };
-    // Bilinear luminance in bitmap space, matching how the page texture is
-    // sampled on screen.
-    let bilinear_lum = |fx: f32, fy: f32| -> f32 {
-        let x0 = fx.floor().clamp(0.0, width - 1.0);
-        let y0 = fy.floor().clamp(0.0, height - 1.0);
-        let x1 = (x0 + 1.0).min(width - 1.0);
-        let y1 = (y0 + 1.0).min(height - 1.0);
-        let tx = (fx - x0).clamp(0.0, 1.0);
-        let ty = (fy - y0).clamp(0.0, 1.0);
-        let l00 = texel_lum(x0 as usize, y0 as usize);
-        let l10 = texel_lum(x1 as usize, y0 as usize);
-        let l01 = texel_lum(x0 as usize, y1 as usize);
-        let l11 = texel_lum(x1 as usize, y1 as usize);
-        l00 * (1.0 - tx) * (1.0 - ty)
-            + l10 * tx * (1.0 - ty)
-            + l01 * (1.0 - tx) * ty
-            + l11 * tx * ty
-    };
-    let smoothstep = |e0: f32, e1: f32, x: f32| -> f32 {
-        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    };
-
-    let mut pixels = vec![0u8; w * h * 4];
-    for yi in 0..h {
-        let dev_y = by0 * res + yi as f32 + 0.5;
-        for xi in 0..w {
-            let dev_x = bx0 * res + xi as f32 + 0.5;
-            let (fx, fy) = (
-                (dev_x / res - page_rect.left()) * scale_x,
-                (dev_y / res - page_rect.top()) * scale_y,
-            );
-            let coverage = (bilinear_lum(fx, fy) / BG_LUM).clamp(0.0, 1.0);
-            // Glyph-ish pixels (coverage below 0.45) stay fully transparent;
-            // near-background pixels ramp to opaque.
-            let alpha = (smoothstep(0.45, 0.95, coverage) * 255.0).round() as u8;
-            if alpha > 0 {
-                let dst = (yi * w + xi) * 4;
-                pixels[dst] = highlight.r();
-                pixels[dst + 1] = highlight.g();
-                pixels[dst + 2] = highlight.b();
-                pixels[dst + 3] = alpha;
-            }
-        }
-    }
-
-    let image = ColorImage::from_rgba_unmultiplied([w, h], &pixels);
-    let tex = ui
-        .ctx()
-        .load_texture("selection-highlight", image, TextureOptions::LINEAR);
-    Some(tex)
-}
-
 fn request_page_text_if_needed(view: &mut DocView, page_index: usize) {
     if view.text_cache.contains_key(&page_index) || view.text_inflight.contains(&page_index) {
         return;
@@ -580,11 +478,6 @@ struct ZoomAnchor {
     pointer_pos: egui::Pos2,
     old_zoom: f32,
 }
-
-/// Per-line selection highlight textures, keyed by page + exact line rect, so
-/// extending/shrinking the selection only re-renders the changed line and the
-/// rest of the highlight stays perfectly static (no whole-block jitter).
-type SelectionLineMasks = HashMap<(usize, [u32; 4]), TextureHandle>;
 
 #[derive(Clone, Copy, PartialEq)]
 enum TabShortcut {
@@ -615,10 +508,6 @@ struct DocView {
     scroll_to_page: Option<usize>,
     pending_scroll_y: Option<f32>,
     zoom_anchor: Option<ZoomAnchor>,
-    selection_line_masks: SelectionLineMasks,
-    /// (zoom bits, dark_pages) the line masks were built for; they are
-    /// invalidated when either changes.
-    selection_line_masks_state: (u32, bool),
     last_scroll_y: f32,
     search_input: String,
     active_query: Option<String>,
@@ -962,8 +851,6 @@ impl PdfMateApp {
                                         scroll_to_page: None,
                                         pending_scroll_y: None,
                                         zoom_anchor: None,
-                                        selection_line_masks: HashMap::new(),
-                                        selection_line_masks_state: (0, false),
                                         last_scroll_y: 0.0,
                                         search_input: String::new(),
                                         active_query: None,
@@ -3065,14 +2952,6 @@ fn render_doc_content(
     eye_care: bool,
 ) -> Option<String> {
     let mut fatal: Option<String> = None;
-    if view.selection.is_none() {
-        view.selection_line_masks.clear();
-    }
-    let zoom_bits = view.zoom.to_bits();
-    if view.selection_line_masks_state != (zoom_bits, dark_pages) {
-        view.selection_line_masks.clear();
-        view.selection_line_masks_state = (zoom_bits, dark_pages);
-    }
     {
         let zoom = view.zoom;
         let page_gap = PAGE_GAP_PT * zoom;
@@ -3402,7 +3281,6 @@ fn render_doc_content(
             let page_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
 
             let mut drew = false;
-            let mut drawn_key: Option<RenderKey> = None;
             let draw_key = if view.cache.contains(&key) {
                 Some(key)
             } else {
@@ -3446,7 +3324,6 @@ fn render_doc_content(
                             Color32::WHITE,
                         );
                         drew = true;
-                        drawn_key = Some(k);
                     }
                 }
             }
@@ -3549,44 +3426,13 @@ fn render_doc_content(
                                 }
                             }
                         }
-                        // Highlight only the background behind the glyphs (see
-                        // paint_line_selection_mask) instead of tinting a
-                        // translucent veil over the text itself. Each line's
-                        // mask is cached separately: extending/shrinking the
-                        // selection re-renders only the changed line, so the
-                        // rest of the highlight never jitters.
+                        // GPU selection highlight: multiply blending on
+                        // light pages changes only the background (black text
+                        // is unchanged by construction); dark pages get an
+                        // alpha-blended dark gray. Zero CPU per-pixel work,
+                        // so nothing can jitter or shift while dragging.
                         for line_rect in merge_selection_rects(rects) {
-                            let key = (
-                                page_index,
-                                [
-                                    line_rect.min.x.to_bits(),
-                                    line_rect.min.y.to_bits(),
-                                    line_rect.max.x.to_bits(),
-                                    line_rect.max.y.to_bits(),
-                                ],
-                            );
-                            if let Some(tex) = view.selection_line_masks.get(&key) {
-                                ui.painter().image(
-                                    tex.id(),
-                                    line_rect,
-                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                    Color32::WHITE,
-                                );
-                            } else if let Some(dk) = drawn_key {
-                                if let Some(cached) = view.cache.get(&dk) {
-                                    if let Some(tex) = paint_line_selection_mask(
-                                        ui, cached, page_rect, line_rect, dark_pages,
-                                    ) {
-                                        ui.painter().image(
-                                            tex.id(),
-                                            line_rect,
-                                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                            Color32::WHITE,
-                                        );
-                                        view.selection_line_masks.insert(key, tex);
-                                    }
-                                }
-                            }
+                            crate::ui::highlight_gl::draw_highlight(ui, line_rect, dark_pages);
                         }
                     }
                 }
