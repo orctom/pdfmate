@@ -116,6 +116,32 @@ fn dedupe_paths(paths: &[String]) -> Vec<PathBuf> {
     out
 }
 
+fn restored_tabs(paths: &[String], active_path: Option<&str>) -> (Vec<Tab>, Option<usize>) {
+    let mut tabs = Vec::new();
+    let mut next_id = 1u64;
+    for p in dedupe_paths(paths) {
+        tabs.push(Tab {
+            id: next_id,
+            path: p,
+            state: TabState::Pending,
+        });
+        next_id += 1;
+    }
+    let active_idx = active_path
+        .and_then(|ap| {
+            let key = tab_path_key(Path::new(ap));
+            tabs.iter().position(|t| tab_path_key(&t.path) == key)
+        })
+        .or_else(|| {
+            if tabs.is_empty() {
+                None
+            } else {
+                Some(tabs.len() - 1)
+            }
+        });
+    (tabs, active_idx)
+}
+
 fn tab_title(path: &Path) -> String {
     path.file_name()
         .and_then(|n| n.to_str())
@@ -530,16 +556,25 @@ impl PdfMateApp {
             app_state.theme,
             cc.integration_info.system_theme,
         );
-        Self {
-            tabs: Vec::new(),
-            active_tab_id: None,
-            next_tab_id: 1,
+        let (tabs, active_idx) =
+            restored_tabs(&app_state.open_tabs, app_state.active_tab_path.as_deref());
+        let active_tab_id = active_idx.and_then(|i| tabs.get(i).map(|t| t.id));
+        let next_tab_id = tabs.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+        let mut app = Self {
+            tabs,
+            active_tab_id,
+            next_tab_id,
             app_state,
             state_path,
             status_message: None,
             print_result_rx: None,
             last_dark_pages_effective: None,
+        };
+        if let Some(id) = app.active_tab_id {
+            app.start_loading_tab(id);
         }
+        app.persist_tabs_state();
+        app
     }
 
     fn now_unix_ms() -> u64 {
@@ -1594,6 +1629,18 @@ mod tests {
         reorder_tab_by_id(&mut tabs, 1, 1);
         let ids: Vec<u64> = tabs.iter().map(|t| t.id).collect();
         assert_eq!(ids, vec![2, 1]);
+    }
+
+    #[test]
+    fn restore_tabs_dedupes_and_selects_active() {
+        let paths = vec![
+            "/tmp/a.pdf".to_string(),
+            "/tmp/a.pdf".to_string(),
+            "/tmp/b.pdf".to_string(),
+        ];
+        let (tabs, active_idx) = restored_tabs(&paths, Some("/tmp/b.pdf"));
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(active_idx, Some(1));
     }
 }
 
