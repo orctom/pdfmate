@@ -33,10 +33,10 @@ impl NativeMenu {
         let menu = Menu::new();
         let mut actions = HashMap::new();
 
-        let file_menu = Submenu::new("File", true);
+        let file_menu = Submenu::new("文件", true);
 
         let open_item = MenuItem::new(
-            "Open...",
+            "打开...",
             true,
             Some(Accelerator::new(
                 Some(CMD_OR_CTRL),
@@ -46,7 +46,7 @@ impl NativeMenu {
         actions.insert(open_item.id().clone(), NativeMenuAction::Open);
         file_menu.append(&open_item).map_err(|e| e.to_string())?;
 
-        let recent_submenu = Submenu::new("Recent", true);
+        let recent_submenu = Submenu::new("最近文件", true);
         Self::populate_recent(&recent_submenu, recent_files, &mut actions)?;
         file_menu
             .append(&recent_submenu)
@@ -57,7 +57,7 @@ impl NativeMenu {
             .map_err(|e| e.to_string())?;
 
         let print_item = MenuItem::new(
-            "Print...",
+            "打印...",
             true,
             Some(Accelerator::new(
                 Some(CMD_OR_CTRL),
@@ -68,7 +68,7 @@ impl NativeMenu {
         file_menu.append(&print_item).map_err(|e| e.to_string())?;
 
         let props_item = MenuItem::new(
-            "Properties...",
+            "属性...",
             true,
             Some(Accelerator::new(
                 Some(CMD_OR_CTRL),
@@ -79,7 +79,7 @@ impl NativeMenu {
         file_menu.append(&props_item).map_err(|e| e.to_string())?;
 
         let close_item = MenuItem::new(
-            "Close Tab",
+            "关闭标签页",
             true,
             Some(Accelerator::new(
                 Some(CMD_OR_CTRL),
@@ -94,7 +94,7 @@ impl NativeMenu {
             .map_err(|e| e.to_string())?;
 
         let quit_item = MenuItem::new(
-            "Quit PdfMate",
+            "退出 PdfMate",
             true,
             Some(Accelerator::new(
                 Some(CMD_OR_CTRL),
@@ -104,11 +104,11 @@ impl NativeMenu {
         actions.insert(quit_item.id().clone(), NativeMenuAction::Quit);
         file_menu.append(&quit_item).map_err(|e| e.to_string())?;
 
-        let view_menu = Submenu::new("View", true);
-        let theme_menu = Submenu::new("Theme", true);
-        let theme_system = CheckMenuItem::new("System", true, true, None);
-        let theme_light = CheckMenuItem::new("Light", true, false, None);
-        let theme_dark = CheckMenuItem::new("Dark", true, false, None);
+        let view_menu = Submenu::new("视图", true);
+        let theme_menu = Submenu::new("主题", true);
+        let theme_system = CheckMenuItem::new("跟随系统", true, true, None);
+        let theme_light = CheckMenuItem::new("浅色", true, false, None);
+        let theme_dark = CheckMenuItem::new("深色", true, false, None);
         actions.insert(theme_system.id().clone(), NativeMenuAction::ThemeSystem);
         actions.insert(theme_light.id().clone(), NativeMenuAction::ThemeLight);
         actions.insert(theme_dark.id().clone(), NativeMenuAction::ThemeDark);
@@ -152,7 +152,7 @@ impl NativeMenu {
         }
 
         if recent_files.is_empty() {
-            let empty = MenuItem::new("No recent files", false, None);
+            let empty = MenuItem::new("无最近文件", false, None);
             submenu.append(&empty).map_err(|e| e.to_string())?;
         } else {
             for path in recent_files {
@@ -176,13 +176,13 @@ impl NativeMenu {
             submenu
                 .append(&PredefinedMenuItem::separator())
                 .map_err(|e| e.to_string())?;
-            let remove_missing = MenuItem::new("Remove missing", true, None);
+            let remove_missing = MenuItem::new("移除缺失文件", true, None);
             actions.insert(
                 remove_missing.id().clone(),
                 NativeMenuAction::RemoveMissingRecent,
             );
             submenu.append(&remove_missing).map_err(|e| e.to_string())?;
-            let clear = MenuItem::new("Clear recent", true, None);
+            let clear = MenuItem::new("清空最近文件", true, None);
             actions.insert(clear.id().clone(), NativeMenuAction::ClearRecent);
             submenu.append(&clear).map_err(|e| e.to_string())?;
         }

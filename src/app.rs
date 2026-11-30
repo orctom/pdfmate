@@ -1761,7 +1761,6 @@ impl eframe::App for PdfMateApp {
         let mut zoom_out = false;
         let mut fit_width = false;
         let mut retry_failed = false;
-        let mut toggle_toc = false;
         let mut open_recent: Option<String> = None;
         let mut clear_recent = false;
         let mut remove_missing_recent = false;
@@ -1773,6 +1772,10 @@ impl eframe::App for PdfMateApp {
         let mut switch_tab: Option<u64> = None;
         let mut close_tab_id: Option<u64> = None;
         let mut jump_to_page: Option<usize> = None;
+        let mut page_first = false;
+        let mut page_prev = false;
+        let mut page_next = false;
+        let mut page_last = false;
 
         let recent_files: Vec<String> = self
             .app_state
@@ -1839,14 +1842,19 @@ impl eframe::App for PdfMateApp {
         if show_in_app_menu {
             egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
                 egui::menu::bar(ui, |ui| {
-                    ui.menu_button("File", |ui| {
-                        if ui.button("Open...").clicked() {
+                    ui.menu_button("📁", |ui| {
+                        if ui
+                            .add(egui::Button::new("📂"))
+                            .on_hover_text("打开...")
+                            .on_hover_cursor(egui::CursorIcon::Default)
+                            .clicked()
+                        {
                             open_clicked = true;
                             ui.close_menu();
                         }
-                        ui.menu_button("Recent", |ui| {
+                        ui.menu_button("🕘", |ui| {
                             if recent_files.is_empty() {
-                                ui.label("No recent files");
+                                ui.label("无最近文件");
                             } else {
                                 for path in &recent_files {
                                     let label = std::path::Path::new(path)
@@ -1857,19 +1865,33 @@ impl eframe::App for PdfMateApp {
                                     let text = if exists {
                                         label.to_string()
                                     } else {
-                                        format!("{label} (missing)")
+                                        format!("{label} (缺失)")
                                     };
-                                    if ui.add_enabled(exists, egui::Button::new(text)).clicked() {
+                                    if ui
+                                        .add_enabled(exists, egui::Button::new(text))
+                                        .on_hover_cursor(egui::CursorIcon::Default)
+                                        .clicked()
+                                    {
                                         open_recent = Some(path.clone());
                                         ui.close_menu();
                                     }
                                 }
                                 ui.separator();
-                                if ui.button("Remove missing").clicked() {
+                                if ui
+                                    .add(egui::Button::new("🧹"))
+                                    .on_hover_text("移除缺失文件")
+                                    .on_hover_cursor(egui::CursorIcon::Default)
+                                    .clicked()
+                                {
                                     remove_missing_recent = true;
                                     ui.close_menu();
                                 }
-                                if ui.button("Clear recent").clicked() {
+                                if ui
+                                    .add(egui::Button::new("🗑"))
+                                    .on_hover_text("清空最近文件")
+                                    .on_hover_cursor(egui::CursorIcon::Default)
+                                    .clicked()
+                                {
                                     clear_recent = true;
                                     ui.close_menu();
                                 }
@@ -1881,14 +1903,18 @@ impl eframe::App for PdfMateApp {
                             Some(TabState::Ready(_))
                         );
                         if ui
-                            .add_enabled(has_doc, egui::Button::new("Print..."))
+                            .add_enabled(has_doc, egui::Button::new("🖨"))
+                            .on_hover_text("打印...")
+                            .on_hover_cursor(egui::CursorIcon::Default)
                             .clicked()
                         {
                             print_clicked = true;
                             ui.close_menu();
                         }
                         if ui
-                            .add_enabled(has_doc, egui::Button::new("Properties..."))
+                            .add_enabled(has_doc, egui::Button::new("ℹ"))
+                            .on_hover_text("属性...")
+                            .on_hover_cursor(egui::CursorIcon::Default)
                             .clicked()
                         {
                             properties_clicked = true;
@@ -1896,7 +1922,9 @@ impl eframe::App for PdfMateApp {
                         }
                         let has_tab = self.active_tab_id.is_some();
                         if ui
-                            .add_enabled(has_tab, egui::Button::new("Close Tab"))
+                            .add_enabled(has_tab, egui::Button::new("✕"))
+                            .on_hover_text("关闭标签页")
+                            .on_hover_cursor(egui::CursorIcon::Default)
                             .clicked()
                         {
                             if let Some(id) = self.active_tab_id {
@@ -1905,18 +1933,26 @@ impl eframe::App for PdfMateApp {
                             ui.close_menu();
                         }
                         ui.separator();
-                        if ui.button("Quit").clicked() {
+                        if ui
+                            .add(egui::Button::new("⏻"))
+                            .on_hover_text("退出")
+                            .on_hover_cursor(egui::CursorIcon::Default)
+                            .clicked()
+                        {
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                             ui.close_menu();
                         }
-                    });
-                    ui.menu_button("View", |ui| {
-                        ui.menu_button("Theme", |ui| {
+                    })
+                    .response
+                    .on_hover_text("文件")
+                    .on_hover_cursor(egui::CursorIcon::Default);
+                    ui.menu_button("👁", |ui| {
+                        ui.menu_button("🎨", |ui| {
                             let current = self.app_state.theme;
                             for (label, pref) in [
-                                ("System", ThemePreference::System),
-                                ("Light", ThemePreference::Light),
-                                ("Dark", ThemePreference::Dark),
+                                ("跟随系统", ThemePreference::System),
+                                ("浅色", ThemePreference::Light),
+                                ("深色", ThemePreference::Dark),
                             ] {
                                 let checked = current == pref;
                                 if ui.selectable_label(checked, label).clicked() {
@@ -1924,8 +1960,14 @@ impl eframe::App for PdfMateApp {
                                     ui.close_menu();
                                 }
                             }
-                        });
-                    });
+                        })
+                        .response
+                        .on_hover_text("主题")
+                        .on_hover_cursor(egui::CursorIcon::Default);
+                    })
+                    .response
+                    .on_hover_text("视图")
+                    .on_hover_cursor(egui::CursorIcon::Default);
                 });
             });
         }
@@ -1979,7 +2021,12 @@ impl eframe::App for PdfMateApp {
                                         if resp.clicked() {
                                             switch_tab = Some(id);
                                         }
-                                        if ui.small_button("×").clicked() {
+                                        if ui
+                                            .small_button("×")
+                                            .on_hover_cursor(egui::CursorIcon::Default)
+                                            .on_hover_text("关闭")
+                                            .clicked()
+                                        {
                                             close_tab_id = Some(id);
                                         }
                                     });
@@ -2037,6 +2084,10 @@ impl eframe::App for PdfMateApp {
             search_prev = action.search_prev;
             search_next = action.search_next;
             jump_to_page = action.jump_to_page;
+            page_first = action.first_page;
+            page_prev = action.prev_page;
+            page_next = action.next_page;
+            page_last = action.last_page;
 
             let cmd_i = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::I));
             if cmd_i
@@ -2123,12 +2174,6 @@ impl eframe::App for PdfMateApp {
             }
         }
 
-        if toggle_toc {
-            if let Some(view) = self.active_doc_mut() {
-                view.toc_visible = !view.toc_visible;
-            }
-        }
-
         if properties_clicked {
             if let Some(view) = self.active_doc_mut() {
                 view.properties_open = true;
@@ -2175,6 +2220,24 @@ impl eframe::App for PdfMateApp {
                 let p = p.min(view.page_count.saturating_sub(1));
                 view.current_page = p;
                 view.scroll_to_page = Some(p);
+                view.pending_scroll_y = Some(0.0);
+            }
+        }
+
+        if page_first || page_prev || page_next || page_last {
+            if let Some(view) = self.active_doc_mut() {
+                let last = view.page_count.saturating_sub(1);
+                let target = if page_first {
+                    0
+                } else if page_last {
+                    last
+                } else if page_prev {
+                    view.current_page.saturating_sub(1)
+                } else {
+                    (view.current_page + 1).min(last)
+                };
+                view.current_page = target;
+                view.scroll_to_page = Some(target);
                 view.pending_scroll_y = Some(0.0);
             }
         }
@@ -2300,7 +2363,9 @@ impl eframe::App for PdfMateApp {
                         .add_sized([32.0, 32.0], egui::SelectableLabel::new(toc_active, "☰"))
                         .on_hover_text("大纲");
                     if btn.clicked() {
-                        toggle_toc = true;
+                        if let Some(view) = self.active_doc_mut() {
+                            view.toc_visible = !view.toc_visible;
+                        }
                     }
                 });
 
@@ -2314,7 +2379,7 @@ impl eframe::App for PdfMateApp {
                     egui::SidePanel::left("toc_panel")
                         .resizable(true)
                         .default_width(260.0)
-                        .width_range(180.0..=480.0)
+                        .width_range(90.0..=720.0)
                         .show(ctx, |ui| {
                             ui.heading("大纲");
                             ui.separator();
@@ -2480,7 +2545,12 @@ fn render_properties_modal(ctx: &egui::Context, view: &mut DocView) {
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Close").clicked() {
+                if ui
+                    .add(egui::Button::new("✕"))
+                    .on_hover_text("关闭")
+                    .on_hover_cursor(egui::CursorIcon::Default)
+                    .clicked()
+                {
                     close_clicked = true;
                 }
             });
@@ -2642,7 +2712,11 @@ fn render_toc_node(
     ui.horizontal(|ui| {
         if has_children {
             let icon = if is_expanded { "▾" } else { "▸" };
-            if ui.small_button(icon).clicked() {
+            if ui
+                .small_button(icon)
+                .on_hover_cursor(egui::CursorIcon::Default)
+                .clicked()
+            {
                 if is_expanded {
                     expanded.remove(&node.id);
                 } else {
@@ -2664,6 +2738,7 @@ fn render_toc_node(
         } else {
             ui.add_enabled(false, egui::SelectableLabel::new(is_active, label))
         };
+        let response = response.on_hover_cursor(egui::CursorIcon::Default);
         if response.clicked() {
             if let Some(page) = jumpable_page {
                 *scroll_to_page = Some(page);
@@ -3158,7 +3233,12 @@ fn render_doc(ui: &mut egui::Ui, view: &mut DocView, dark_pages: bool) -> Option
 
             if let Some(text) = selected_text_for_view(view) {
                 response.context_menu(|ui| {
-                    if ui.button("Copy").clicked() {
+                    if ui
+                        .add(egui::Button::new("📋"))
+                        .on_hover_text("复制")
+                        .on_hover_cursor(egui::CursorIcon::Default)
+                        .clicked()
+                    {
                         ui.ctx().copy_text(text.clone());
                         ui.close_menu();
                     }
