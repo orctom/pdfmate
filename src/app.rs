@@ -14,7 +14,7 @@ use crate::state::{
 use crate::task::protocol::{Command, RenderKey, WorkerEvent};
 use crate::task::worker::{spawn_worker, WorkerHandle};
 use crate::ui::scroll::{page_y_offsets, total_height};
-use crate::ui::toolbar::show_toolbar;
+use crate::ui::toolbar::show_bottom_bar;
 use crate::ui::viewport::visible_page_range;
 
 const PAGE_GAP_PT: f32 = 12.0;
@@ -529,6 +529,7 @@ struct DocView {
     properties_request_id: u64,
     properties_loading: bool,
     properties_open: bool,
+    page_input: String,
 }
 
 fn install_cjk_fonts(ctx: &egui::Context) {
@@ -576,6 +577,7 @@ pub struct PdfMateApp {
     last_dark_pages_effective: Option<bool>,
     #[cfg(target_os = "macos")]
     native_menu: Option<crate::ui::macos_menu::NativeMenu>,
+    initial_viewport_set: bool,
 }
 
 impl PdfMateApp {
@@ -621,6 +623,7 @@ impl PdfMateApp {
             last_dark_pages_effective: None,
             #[cfg(target_os = "macos")]
             native_menu,
+            initial_viewport_set: false,
         };
         if let Some(id) = app.active_tab_id {
             app.start_loading_tab(id);
@@ -859,6 +862,7 @@ impl PdfMateApp {
                                         properties_request_id: 0,
                                         properties_loading: false,
                                         properties_open: false,
+                                        page_input: "1".to_string(),
                                     };
                                     let path_key = normalize_path_key(&view.path);
                                     self.app_state
@@ -874,6 +878,22 @@ impl PdfMateApp {
                                         view.last_scroll_y = clamped.scroll_y;
                                         view.scroll_to_page = Some(clamped.page_index);
                                         view.pending_scroll_y = Some(clamped.scroll_y);
+                                    } else {
+                                        let page_w = view
+                                            .page_sizes_pt
+                                            .first()
+                                            .map(|(w, _)| *w)
+                                            .unwrap_or(612.0)
+                                            .max(1.0);
+                                        let screen_w = ctx.screen_rect().width();
+                                        let sidebar_w = if view.toc_visible { 300.0 } else { 40.0 };
+                                        let avail_w = (screen_w - sidebar_w).max(200.0);
+                                        let fit =
+                                            ((avail_w - 40.0) / page_w).clamp(MIN_ZOOM, MAX_ZOOM);
+                                        let default_zoom = (fit * 0.8).clamp(MIN_ZOOM, MAX_ZOOM);
+                                        view.zoom = default_zoom;
+                                        view.render_zoom_bucket =
+                                            scale_bucket_for_zoom(default_zoom);
                                     }
                                     self.app_state.set_reading_state(
                                         path_key,
@@ -1703,6 +1723,18 @@ impl eframe::App for PdfMateApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if !self.initial_viewport_set {
+            let monitor = ctx.input(|i| i.viewport().monitor_size);
+            if let Some(m) = monitor {
+                let size = egui::vec2(m.x * 0.75, m.y * 0.75);
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                    m.x * 0.125,
+                    m.y * 0.125,
+                )));
+                self.initial_viewport_set = true;
+            }
+        }
         // Poll events
         self.poll_worker(ctx);
         apply_theme_preference(ctx, self.app_state.theme, frame.info().system_theme);
@@ -1740,6 +1772,7 @@ impl eframe::App for PdfMateApp {
         let mut theme_selected: Option<ThemePreference> = None;
         let mut switch_tab: Option<u64> = None;
         let mut close_tab_id: Option<u64> = None;
+        let mut jump_to_page: Option<usize> = None;
 
         let recent_files: Vec<String> = self
             .app_state
@@ -1897,54 +1930,75 @@ impl eframe::App for PdfMateApp {
             });
         }
 
-        if !self.tabs.is_empty() {
+        {
             let mut tab_reorder: Option<(u64, usize)> = None;
-            egui::TopBottomPanel::top("tab_bar").show(ctx, |ui| {
-                egui::ScrollArea::horizontal().show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let tabs_snapshot: Vec<(u64, String, String, bool)> = self
-                            .tabs
-                            .iter()
-                            .map(|t| {
-                                (
-                                    t.id,
-                                    tab_title(&t.path),
-                                    t.path.display().to_string(),
-                                    self.active_tab_id == Some(t.id),
-                                )
-                            })
-                            .collect();
-                        let tab_count = tabs_snapshot.len();
-                        for (idx, (id, title, full, active)) in
-                            tabs_snapshot.into_iter().enumerate()
-                        {
-                            let drag_payload_id = egui::Id::new(("tab-drag", id));
-                            let inner = ui.dnd_drag_source(drag_payload_id, id, |ui| {
-                                ui.horizontal(|ui| {
-                                    let resp =
-                                        ui.selectable_label(active, &title).on_hover_text(&full);
-                                    if resp.clicked() {
-                                        switch_tab = Some(id);
-                                    }
-                                    if ui.small_button("×").clicked() {
-                                        close_tab_id = Some(id);
-                                    }
-                                });
-                            });
-                            if let Some(payload) = egui::DragAndDrop::payload::<u64>(ui.ctx())
-                                .as_deref()
-                                .copied()
+            egui::TopBottomPanel::top("tab_bar")
+                .frame(
+                    egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin {
+                        left: if cfg!(target_os = "macos") { 72.0 } else { 8.0 },
+                        right: 8.0,
+                        top: 6.0,
+                        bottom: 6.0,
+                    }),
+                )
+                .show(ctx, |ui| {
+                    // Allow dragging window from empty tab bar area on macOS
+                    let bar_resp = ui.interact(
+                        ui.max_rect(),
+                        ui.id().with("tab_bar_drag"),
+                        egui::Sense::click_and_drag(),
+                    );
+                    if bar_resp.drag_started() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+
+                    egui::ScrollArea::horizontal().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let tabs_snapshot: Vec<(u64, String, String, bool)> = self
+                                .tabs
+                                .iter()
+                                .map(|t| {
+                                    (
+                                        t.id,
+                                        tab_title(&t.path),
+                                        t.path.display().to_string(),
+                                        self.active_tab_id == Some(t.id),
+                                    )
+                                })
+                                .collect();
+                            let tab_count = tabs_snapshot.len();
+                            for (idx, (id, title, full, active)) in
+                                tabs_snapshot.into_iter().enumerate()
                             {
-                                if payload != id && inner.response.hovered() {
-                                    let to_idx = if idx < tab_count { idx } else { tab_count - 1 };
-                                    tab_reorder = Some((payload, to_idx));
+                                let drag_payload_id = egui::Id::new(("tab-drag", id));
+                                let inner = ui.dnd_drag_source(drag_payload_id, id, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let resp = ui
+                                            .selectable_label(active, &title)
+                                            .on_hover_text(&full);
+                                        if resp.clicked() {
+                                            switch_tab = Some(id);
+                                        }
+                                        if ui.small_button("×").clicked() {
+                                            close_tab_id = Some(id);
+                                        }
+                                    });
+                                });
+                                if let Some(payload) = egui::DragAndDrop::payload::<u64>(ui.ctx())
+                                    .as_deref()
+                                    .copied()
+                                {
+                                    if payload != id && inner.response.hovered() {
+                                        let to_idx =
+                                            if idx < tab_count { idx } else { tab_count - 1 };
+                                        tab_reorder = Some((payload, to_idx));
+                                    }
                                 }
+                                ui.separator();
                             }
-                            ui.separator();
-                        }
+                        });
                     });
                 });
-            });
             if let Some((drag_id, to_idx)) = tab_reorder {
                 if ctx.input(|i| i.pointer.any_released()) {
                     reorder_tab_by_id(&mut self.tabs, drag_id, to_idx);
@@ -1954,25 +2008,35 @@ impl eframe::App for PdfMateApp {
             }
         }
 
-        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
+        egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
+            let mut dummy_page_input = String::new();
             let action = match self.active_tab_mut().map(|t| &mut t.state) {
-                Some(TabState::Ready(view)) => show_toolbar(
+                Some(TabState::Ready(view)) => show_bottom_bar(
                     ui,
                     Some((view.current_page + 1, view.page_count)),
                     view.zoom,
                     !view.failed.is_empty(),
                     &mut view.search_input,
                     &search_status,
+                    &mut view.page_input,
                 ),
-                _ => show_toolbar(ui, None, 1.0, false, &mut dummy_search, &search_status),
+                _ => show_bottom_bar(
+                    ui,
+                    None,
+                    1.0,
+                    false,
+                    &mut dummy_search,
+                    &search_status,
+                    &mut dummy_page_input,
+                ),
             };
             zoom_in = action.zoom_in;
             zoom_out = action.zoom_out;
             fit_width = action.fit_width;
             retry_failed = action.retry_failed;
-            toggle_toc = action.toggle_toc;
             search_prev = action.search_prev;
             search_next = action.search_next;
+            jump_to_page = action.jump_to_page;
 
             let cmd_i = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::I));
             if cmd_i
@@ -2106,6 +2170,15 @@ impl eframe::App for PdfMateApp {
             }
         }
 
+        if let Some(p) = jump_to_page {
+            if let Some(view) = self.active_doc_mut() {
+                let p = p.min(view.page_count.saturating_sub(1));
+                view.current_page = p;
+                view.scroll_to_page = Some(p);
+                view.pending_scroll_y = Some(0.0);
+            }
+        }
+
         if search_next || search_prev {
             if let Some(view) = self.active_doc_mut() {
                 let input = view.search_input.clone();
@@ -2185,8 +2258,14 @@ impl eframe::App for PdfMateApp {
             }
         }
 
-        let ctrl_wheel = ctx.input(|i| i.modifiers.ctrl && i.raw_scroll_delta.y != 0.0);
-        if ctrl_wheel {
+        let zoom_delta = ctx.input(|i| i.zoom_delta());
+        let ctrl_scroll = ctx.input(|i| i.modifiers.ctrl && i.raw_scroll_delta.y != 0.0);
+        if (zoom_delta - 1.0).abs() > 0.001 {
+            if let Some(view) = self.active_doc_mut() {
+                view.zoom = (view.zoom * zoom_delta).clamp(MIN_ZOOM, MAX_ZOOM);
+                view.pending_zoom = Some((view.zoom, Instant::now()));
+            }
+        } else if ctrl_scroll {
             let delta = ctx.input(|i| i.raw_scroll_delta.y);
             if let Some(view) = self.active_doc_mut() {
                 let factor = if delta > 0.0 { 1.1 } else { 1.0 / 1.1 };
@@ -2200,36 +2279,65 @@ impl eframe::App for PdfMateApp {
         // Main panel
         let mut doc_fatal: Option<String> = None;
 
-        if let Some(view) = self.active_doc_mut() {
-            if view.toc_visible {
-                let active_id =
-                    crate::ui::toc::active_toc_id(&view.toc, view.current_page, view.page_count);
-                egui::SidePanel::left("toc_panel")
-                    .resizable(true)
-                    .default_width(260.0)
-                    .width_range(180.0..=480.0)
-                    .show(ctx, |ui| {
-                        ui.heading("Contents");
-                        ui.separator();
-                        if view.toc.is_empty() {
-                            ui.label("No outline");
-                        } else {
-                            egui::ScrollArea::vertical().show(ui, |ui| {
-                                let toc = view.toc.clone();
-                                let page_count = view.page_count;
-                                for node in &toc {
-                                    render_toc_node(
-                                        ui,
-                                        node,
-                                        &mut view.toc_expanded,
-                                        active_id,
-                                        &mut view.scroll_to_page,
-                                        page_count,
-                                    );
-                                }
-                            });
-                        }
-                    });
+        let has_doc = matches!(
+            self.active_tab().map(|t| &t.state),
+            Some(TabState::Ready(_))
+        );
+        if has_doc {
+            egui::SidePanel::left("sidebar_rail")
+                .resizable(false)
+                .exact_width(44.0)
+                .show(ctx, |ui| {
+                    ui.add_space(8.0);
+                    let toc_active = self
+                        .active_tab()
+                        .and_then(|t| match &t.state {
+                            TabState::Ready(v) => Some(v.toc_visible),
+                            _ => None,
+                        })
+                        .unwrap_or(false);
+                    let btn = ui
+                        .add_sized([32.0, 32.0], egui::SelectableLabel::new(toc_active, "☰"))
+                        .on_hover_text("大纲");
+                    if btn.clicked() {
+                        toggle_toc = true;
+                    }
+                });
+
+            if let Some(view) = self.active_doc_mut() {
+                if view.toc_visible {
+                    let active_id = crate::ui::toc::active_toc_id(
+                        &view.toc,
+                        view.current_page,
+                        view.page_count,
+                    );
+                    egui::SidePanel::left("toc_panel")
+                        .resizable(true)
+                        .default_width(260.0)
+                        .width_range(180.0..=480.0)
+                        .show(ctx, |ui| {
+                            ui.heading("大纲");
+                            ui.separator();
+                            if view.toc.is_empty() {
+                                ui.label("No outline");
+                            } else {
+                                egui::ScrollArea::vertical().show(ui, |ui| {
+                                    let toc = view.toc.clone();
+                                    let page_count = view.page_count;
+                                    for node in &toc {
+                                        render_toc_node(
+                                            ui,
+                                            node,
+                                            &mut view.toc_expanded,
+                                            active_id,
+                                            &mut view.scroll_to_page,
+                                            page_count,
+                                        );
+                                    }
+                                });
+                            }
+                        });
+                }
             }
         }
 
