@@ -66,26 +66,44 @@ pub fn show_bottom_bar(
             .selected_text(format!("   {theme_label}"))
             .width(96.0)
             .show_ui(ui, |ui| {
+                ui.set_min_width(184.0); // 3 cards (56) + 2 gaps (8)
                 for (label, pref, icon) in [
                     ("日间", ThemePreference::Light, Icon::Sun),
                     ("夜间", ThemePreference::Dark, Icon::Moon),
                     ("护眼", ThemePreference::EyeCare, Icon::Eye),
                 ] {
                     let selected = theme == pref;
-                    let resp = ui
-                        .selectable_label(selected, format!("   {label}"))
-                        .on_hover_cursor(egui::CursorIcon::Default);
-                    let row_rect = resp.rect;
-                    let icon_rect = egui::Rect::from_center_size(
-                        egui::pos2(row_rect.left() + 10.0, row_rect.center().y),
-                        egui::vec2(12.0, 12.0),
-                    );
+                    // Card-style option: icon centered on top, label centered
+                    // below, with breathing room around the icon.
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::click());
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::Default);
+                    let interact = ui.style().interact(&resp);
+                    let bg = if selected {
+                        ui.visuals().selection.bg_fill
+                    } else if resp.hovered() {
+                        interact.weak_bg_fill
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    };
+                    ui.painter().rect_filled(rect, 4.0, bg);
                     let color = if selected {
                         ui.visuals().selection.stroke.color
                     } else {
                         ui.visuals().text_color()
                     };
+                    let icon_rect = egui::Rect::from_center_size(
+                        egui::pos2(rect.center().x, rect.top() + 19.0),
+                        egui::vec2(20.0, 20.0),
+                    );
                     icons::draw(ui.painter(), icon, icon_rect, color);
+                    ui.painter().text(
+                        egui::pos2(rect.center().x, rect.bottom() - 11.0),
+                        egui::Align2::CENTER_CENTER,
+                        label,
+                        egui::FontId::proportional(13.0),
+                        color,
+                    );
                     if resp.clicked() {
                         action.theme_selected = Some(pref);
                     }
@@ -95,8 +113,8 @@ pub fn show_bottom_bar(
         {
             let button_rect = combo_resp.response.rect;
             let icon_rect = egui::Rect::from_center_size(
-                egui::pos2(button_rect.left() + 10.0, button_rect.center().y),
-                egui::vec2(12.0, 12.0),
+                egui::pos2(button_rect.left() + 11.0, button_rect.center().y),
+                egui::vec2(14.0, 14.0),
             );
             icons::draw(
                 ui.painter(),
