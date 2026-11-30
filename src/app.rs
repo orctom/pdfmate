@@ -410,6 +410,10 @@ struct DocView {
     link_request_id: u64,
     pending_link: Option<PendingLink>,
     status_notice: Option<String>,
+    properties: Option<crate::task::protocol::DocumentProperties>,
+    properties_request_id: u64,
+    properties_loading: bool,
+    properties_open: bool,
 }
 
 pub struct PdfMateApp {
@@ -570,6 +574,10 @@ impl PdfMateApp {
                                         link_request_id: 0,
                                         pending_link: None,
                                         status_notice: None,
+                                        properties: None,
+                                        properties_request_id: 0,
+                                        properties_loading: false,
+                                        properties_open: false,
                                     };
                                     let path_key = normalize_path_key(&view.path);
                                     self.app_state
@@ -784,6 +792,24 @@ impl PdfMateApp {
                             } => {
                                 if accept_link_response(&mut view.link_inflight, page_index) {
                                     log::warn!("page links failed: {page_index}: {message}");
+                                }
+                            }
+                            WorkerEvent::DocumentPropertiesReady { request_id, props } => {
+                                if request_id == view.properties_request_id {
+                                    view.properties_loading = false;
+                                    view.properties = Some(props);
+                                }
+                            }
+                            WorkerEvent::DocumentPropertiesFailed {
+                                request_id,
+                                message,
+                            } => {
+                                if request_id == view.properties_request_id {
+                                    view.properties_loading = false;
+                                    log::warn!("document properties failed: {message}");
+                                    view.status_notice = Some(format!(
+                                        "Failed to load document properties: {message}"
+                                    ));
                                 }
                             }
                         },
@@ -1210,6 +1236,20 @@ mod tests {
         };
         assert_eq!(classify_link_target(&link), LinkTarget::Unsupported);
     }
+
+    #[test]
+    fn display_meta_value_empty_becomes_dash() {
+        assert_eq!(display_meta_value(""), "-");
+        assert_eq!(display_meta_value("  "), "-");
+        assert_eq!(display_meta_value("Alice"), "Alice");
+    }
+
+    #[test]
+    fn format_file_size_human_readable() {
+        assert_eq!(format_file_size(0), "0 B");
+        assert_eq!(format_file_size(1024), "1.00 KB");
+        assert_eq!(format_file_size(1024 * 1024), "1.00 MB");
+    }
 }
 
 impl eframe::App for PdfMateApp {
@@ -1257,6 +1297,7 @@ impl eframe::App for PdfMateApp {
         let mut search_prev = false;
         let mut search_next = false;
         let mut print_clicked = false;
+        let mut properties_clicked = false;
 
         let recent_files: Vec<String> = self
             .app_state
@@ -1269,6 +1310,62 @@ impl eframe::App for PdfMateApp {
             AppState::Ready(view) => search_status_text(view),
             _ => String::new(),
         };
+
+        egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
+            egui::menu::bar(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    if ui.button("Open...").clicked() {
+                        open_clicked = true;
+                        ui.close_menu();
+                    }
+                    ui.menu_button("Recent", |ui| {
+                        if recent_files.is_empty() {
+                            ui.label("No recent files");
+                        } else {
+                            for path in &recent_files {
+                                let label = std::path::Path::new(path)
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or(path);
+                                let exists = std::path::Path::new(path).exists();
+                                let text = if exists {
+                                    label.to_string()
+                                } else {
+                                    format!("{label} (missing)")
+                                };
+                                if ui.add_enabled(exists, egui::Button::new(text)).clicked() {
+                                    open_recent = Some(path.clone());
+                                    ui.close_menu();
+                                }
+                            }
+                            ui.separator();
+                            if ui.button("Remove missing").clicked() {
+                                remove_missing_recent = true;
+                                ui.close_menu();
+                            }
+                            if ui.button("Clear recent").clicked() {
+                                clear_recent = true;
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                    ui.separator();
+                    let has_doc = matches!(self.state, AppState::Ready(_));
+                    if ui
+                        .add_enabled(has_doc, egui::Button::new("Properties..."))
+                        .clicked()
+                    {
+                        properties_clicked = true;
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("Quit").clicked() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        ui.close_menu();
+                    }
+                });
+            });
+        });
 
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             let action = match &mut self.state {
@@ -1304,6 +1401,11 @@ impl eframe::App for PdfMateApp {
             search_prev = action.search_prev;
             search_next = action.search_next;
             print_clicked = action.print;
+
+            let cmd_i = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::I));
+            if cmd_i && matches!(self.state, AppState::Ready(_)) {
+                properties_clicked = true;
+            }
             if let Some(msg) = &self.status_message {
                 ui.colored_label(Color32::YELLOW, msg);
             }
@@ -1364,6 +1466,21 @@ impl eframe::App for PdfMateApp {
         if toggle_toc {
             if let AppState::Ready(view) = &mut self.state {
                 view.toc_visible = !view.toc_visible;
+            }
+        }
+
+        if properties_clicked {
+            if let AppState::Ready(view) = &mut self.state {
+                view.properties_open = true;
+                if view.properties.is_none() && !view.properties_loading {
+                    view.properties_request_id += 1;
+                    let request_id = view.properties_request_id;
+                    view.properties_loading = true;
+                    let _ = view
+                        .worker
+                        .cmd_tx
+                        .send(Command::GetDocumentProperties { request_id });
+                }
             }
         }
 
@@ -1543,11 +1660,135 @@ impl eframe::App for PdfMateApp {
                 }
             }
         });
+
+        if let AppState::Ready(view) = &mut self.state {
+            render_properties_modal(ctx, view);
+        }
+
         if let Some(message) = doc_fatal {
             self.state = AppState::Error { message };
         }
 
         ctx.request_repaint_after(Duration::from_millis(16));
+    }
+}
+
+fn render_properties_modal(ctx: &egui::Context, view: &mut DocView) {
+    if !view.properties_open {
+        return;
+    }
+
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new("properties_modal_backdrop"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .interactable(true)
+        .show(ctx, |ui| {
+            let resp = ui.allocate_response(screen.size(), egui::Sense::click_and_drag());
+            ui.painter().rect_filled(
+                screen,
+                0.0,
+                egui::Color32::from_rgba_unmultiplied(0, 0, 0, 96),
+            );
+            if resp.clicked() {
+                // backdrop click: keep modal open (explicit close)
+            }
+        });
+
+    let mut open = true;
+    let mut close_clicked = false;
+    egui::Window::new("Document Properties")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .default_width(560.0)
+        .show(ctx, |ui| {
+            if view.properties_loading {
+                ui.label("Loading properties...");
+                return;
+            }
+
+            let props = view.properties.clone();
+            let file_size = std::fs::metadata(&view.path)
+                .ok()
+                .map(|m| format_file_size(m.len()))
+                .unwrap_or_else(|| "-".to_string());
+            let page_count = view.page_count.to_string();
+            let file_path = view.path.display().to_string();
+
+            let rows: Vec<(&str, String)> = if let Some(p) = props {
+                vec![
+                    ("Title", display_meta_value(&p.title)),
+                    ("Author", display_meta_value(&p.author)),
+                    ("Subject", display_meta_value(&p.subject)),
+                    ("Keywords", display_meta_value(&p.keywords)),
+                    ("Creator", display_meta_value(&p.creator)),
+                    ("Producer", display_meta_value(&p.producer)),
+                    ("Created", display_meta_value(&p.creation_date)),
+                    ("Modified", display_meta_value(&p.mod_date)),
+                    ("Format", display_meta_value(&p.format)),
+                    ("Encryption", display_meta_value(&p.encryption)),
+                    ("Pages", page_count),
+                    ("File path", file_path),
+                    ("File size", file_size),
+                ]
+            } else {
+                vec![
+                    ("Pages", page_count),
+                    ("File path", file_path),
+                    ("File size", file_size),
+                    ("Status", "Properties unavailable".to_string()),
+                ]
+            };
+
+            egui::Grid::new("document_properties_grid")
+                .num_columns(2)
+                .spacing([16.0, 8.0])
+                .striped(true)
+                .show(ui, |ui| {
+                    for (k, v) in rows {
+                        ui.label(egui::RichText::new(k).strong());
+                        ui.add(egui::Label::new(v).wrap(true));
+                        ui.end_row();
+                    }
+                });
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Close").clicked() {
+                    close_clicked = true;
+                }
+            });
+        });
+
+    if close_clicked || !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        view.properties_open = false;
+    }
+}
+
+fn display_meta_value(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        "-".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn format_file_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.2} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.2} KB", b / KB)
+    } else {
+        format!("{bytes} B")
     }
 }
 

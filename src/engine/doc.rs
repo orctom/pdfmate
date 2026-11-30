@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use mupdf::{Colorspace, Matrix};
+use mupdf::{Colorspace, Matrix, MetadataName};
 
 use crate::engine::{error::EngineError, render::RenderedPage};
 use crate::task::protocol::SearchRect;
@@ -290,6 +290,30 @@ impl PdfDoc {
             });
         }
         Ok(out)
+    }
+
+    pub fn extract_document_properties(
+        &self,
+    ) -> Result<crate::task::protocol::DocumentProperties, EngineError> {
+        let get = |name: MetadataName| -> String {
+            self.doc
+                .metadata(name)
+                .ok()
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default()
+        };
+        Ok(crate::task::protocol::DocumentProperties {
+            title: get(MetadataName::Title),
+            author: get(MetadataName::Author),
+            subject: get(MetadataName::Subject),
+            keywords: get(MetadataName::Keywords),
+            creator: get(MetadataName::Creator),
+            producer: get(MetadataName::Producer),
+            creation_date: get(MetadataName::CreationDate),
+            mod_date: get(MetadataName::ModDate),
+            format: get(MetadataName::Format),
+            encryption: get(MetadataName::Encryption),
+        })
     }
 }
 

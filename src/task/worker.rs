@@ -315,6 +315,28 @@ fn handle_command(
             }
             LoopControl::Continue
         }
+        Command::GetDocumentProperties { request_id } => {
+            let Some(doc) = doc.as_ref() else {
+                let _ = event_tx.send(WorkerEvent::DocumentPropertiesFailed {
+                    request_id,
+                    message: "no document open".to_string(),
+                });
+                return LoopControl::Continue;
+            };
+            match doc.extract_document_properties() {
+                Ok(props) => {
+                    let _ =
+                        event_tx.send(WorkerEvent::DocumentPropertiesReady { request_id, props });
+                }
+                Err(e) => {
+                    let _ = event_tx.send(WorkerEvent::DocumentPropertiesFailed {
+                        request_id,
+                        message: e.to_string(),
+                    });
+                }
+            }
+            LoopControl::Continue
+        }
         Command::Close => {
             *active_search = None;
             LoopControl::Stop
@@ -592,6 +614,40 @@ mod tests {
             }
         }
         assert!(got, "page links ready");
+        let _ = worker.cmd_tx.send(Command::Close);
+    }
+
+    #[test]
+    fn worker_get_document_properties_returns_ready() {
+        let worker = spawn_worker();
+        worker
+            .cmd_tx
+            .send(Command::Open("tests/fixtures/search_text.pdf".into()))
+            .unwrap();
+        for _ in 0..200 {
+            if let Ok(WorkerEvent::Opened { .. }) =
+                worker.event_rx.recv_timeout(Duration::from_millis(50))
+            {
+                break;
+            }
+        }
+        worker
+            .cmd_tx
+            .send(Command::GetDocumentProperties { request_id: 21 })
+            .unwrap();
+        let mut got = None;
+        for _ in 0..200 {
+            if let Ok(WorkerEvent::DocumentPropertiesReady { request_id, props }) =
+                worker.event_rx.recv_timeout(Duration::from_millis(50))
+            {
+                if request_id == 21 {
+                    got = Some(props);
+                    break;
+                }
+            }
+        }
+        let props = got.expect("document properties");
+        assert!(!props.format.is_empty());
         let _ = worker.cmd_tx.send(Command::Close);
     }
 }

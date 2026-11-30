@@ -48,6 +48,20 @@ pub struct LinkAnnotation {
     pub uri: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct DocumentProperties {
+    pub title: String,
+    pub author: String,
+    pub subject: String,
+    pub keywords: String,
+    pub creator: String,
+    pub producer: String,
+    pub creation_date: String,
+    pub mod_date: String,
+    pub format: String,
+    pub encryption: String,
+}
+
 #[derive(Debug)]
 pub enum Command {
     Open(PathBuf),
@@ -69,6 +83,9 @@ pub enum Command {
     },
     GetPageLinks {
         page_index: usize,
+        request_id: u64,
+    },
+    GetDocumentProperties {
         request_id: u64,
     },
     Close,
@@ -131,6 +148,14 @@ pub enum WorkerEvent {
     PageLinksFailed {
         request_id: u64,
         page_index: usize,
+        message: String,
+    },
+    DocumentPropertiesReady {
+        request_id: u64,
+        props: DocumentProperties,
+    },
+    DocumentPropertiesFailed {
+        request_id: u64,
         message: String,
     },
     Fatal(String),
