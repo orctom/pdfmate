@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{
@@ -24,6 +24,83 @@ const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 5.0;
 const ZOOM_STEP: f32 = 0.1;
 const ZOOM_DEBOUNCE_MS: u64 = 120;
+
+struct Tab {
+    id: u64,
+    path: PathBuf,
+    state: TabState,
+}
+
+enum TabState {
+    Pending,
+    Opening { worker: WorkerHandle },
+    Ready(Box<DocView>),
+    Error { message: String },
+}
+
+fn tab_path_key(path: &Path) -> String {
+    normalize_path_key(path)
+}
+
+fn find_tab_by_path(tabs: &[Tab], path: &Path) -> Option<u64> {
+    let key = tab_path_key(path);
+    tabs.iter()
+        .find(|t| tab_path_key(&t.path) == key)
+        .map(|t| t.id)
+}
+
+fn open_or_activate_tab(
+    tabs: &mut Vec<Tab>,
+    next_tab_id: &mut u64,
+    path: PathBuf,
+    _active_tab_id: Option<u64>,
+) -> (Option<u64>, bool) {
+    if let Some(id) = find_tab_by_path(tabs, &path) {
+        return (Some(id), false);
+    }
+    let id = *next_tab_id;
+    *next_tab_id += 1;
+    tabs.push(Tab {
+        id,
+        path,
+        state: TabState::Pending,
+    });
+    (Some(id), true)
+}
+
+fn close_tab_by_id(tabs: &mut Vec<Tab>, active_tab_id: &mut Option<u64>, tab_id: u64) {
+    let Some(idx) = tabs.iter().position(|t| t.id == tab_id) else {
+        return;
+    };
+    tabs.remove(idx);
+    if *active_tab_id == Some(tab_id) {
+        *active_tab_id = tabs
+            .get(idx)
+            .or_else(|| idx.checked_sub(1).and_then(|i| tabs.get(i)))
+            .map(|t| t.id);
+    }
+}
+
+fn reorder_tab(tabs: &mut Vec<Tab>, from: usize, to: usize) {
+    if from == to || from >= tabs.len() || to >= tabs.len() {
+        return;
+    }
+    let tab = tabs.remove(from);
+    tabs.insert(to, tab);
+}
+
+fn dedupe_paths(paths: &[String]) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for p in paths {
+        let pb = PathBuf::from(p);
+        let key = tab_path_key(&pb);
+        if seen.insert(key) {
+            out.push(pb);
+        }
+    }
+    out
+}
 
 enum AppState {
     Empty,
@@ -1301,6 +1378,59 @@ mod tests {
         // black -> light text
         assert!(rgba[4] >= 210 && rgba[5] >= 210 && rgba[6] >= 210);
         assert_eq!(rgba[7], 128);
+    }
+
+    #[test]
+    fn open_or_activate_dedupes_by_path() {
+        let mut tabs = vec![Tab {
+            id: 1,
+            path: PathBuf::from("/tmp/a.pdf"),
+            state: TabState::Pending,
+        }];
+        let active = Some(1u64);
+        let (active, opened_new) =
+            open_or_activate_tab(&mut tabs, &mut 2u64, PathBuf::from("/tmp/a.pdf"), active);
+        assert_eq!(active, Some(1));
+        assert!(!opened_new);
+        assert_eq!(tabs.len(), 1);
+    }
+
+    #[test]
+    fn close_tab_selects_right_then_left() {
+        let mut tabs = vec![
+            Tab { id: 1, path: PathBuf::from("/a.pdf"), state: TabState::Pending },
+            Tab { id: 2, path: PathBuf::from("/b.pdf"), state: TabState::Pending },
+            Tab { id: 3, path: PathBuf::from("/c.pdf"), state: TabState::Pending },
+        ];
+        let mut active = Some(2u64);
+        close_tab_by_id(&mut tabs, &mut active, 2);
+        assert_eq!(active, Some(3));
+        close_tab_by_id(&mut tabs, &mut active, 3);
+        assert_eq!(active, Some(1));
+    }
+
+    #[test]
+    fn reorder_tab_moves_and_keeps_active() {
+        let mut tabs = vec![
+            Tab {
+                id: 1,
+                path: PathBuf::from("/a.pdf"),
+                state: TabState::Pending,
+            },
+            Tab {
+                id: 2,
+                path: PathBuf::from("/b.pdf"),
+                state: TabState::Pending,
+            },
+            Tab {
+                id: 3,
+                path: PathBuf::from("/c.pdf"),
+                state: TabState::Pending,
+            },
+        ];
+        reorder_tab(&mut tabs, 1, 2);
+        let ids: Vec<u64> = tabs.iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![1, 3, 2]);
     }
 }
 
