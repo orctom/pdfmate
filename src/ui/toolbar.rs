@@ -66,17 +66,18 @@ pub fn show_bottom_bar(
             .selected_text(format!("   {theme_label}"))
             .width(96.0)
             .show_ui(ui, |ui| {
-                ui.set_min_width(184.0); // 3 cards (56) + 2 gaps (8)
+                ui.set_min_width(232.0); // 3 cards (72) + 2 gaps (8)
                 for (label, pref, icon) in [
                     ("日间", ThemePreference::Light, Icon::Sun),
                     ("夜间", ThemePreference::Dark, Icon::Moon),
                     ("护眼", ThemePreference::EyeCare, Icon::Eye),
                 ] {
                     let selected = theme == pref;
-                    // Card-style option: icon centered on top, label centered
-                    // below, with breathing room around the icon.
+                    // Option card: icon + label on one row, vertically
+                    // centered; the icon slot (with side padding) plus the
+                    // text slot span the full card width.
                     let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::click());
+                        ui.allocate_exact_size(egui::vec2(72.0, 30.0), egui::Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::Default);
                     let interact = ui.style().interact(&resp);
                     let bg = if selected {
@@ -92,13 +93,19 @@ pub fn show_bottom_bar(
                     } else {
                         ui.visuals().text_color()
                     };
+                    let icon_w = 18.0;
+                    let icon_pad = 8.0;
                     let icon_rect = egui::Rect::from_center_size(
-                        egui::pos2(rect.center().x, rect.top() + 19.0),
-                        egui::vec2(20.0, 20.0),
+                        egui::pos2(rect.left() + icon_pad + icon_w / 2.0, rect.center().y),
+                        egui::vec2(icon_w, icon_w),
                     );
                     icons::draw(ui.painter(), icon, icon_rect, color);
+                    let text_slot = egui::Rect::from_min_max(
+                        egui::pos2(rect.left() + icon_pad + icon_w + icon_pad, rect.top()),
+                        egui::pos2(rect.right(), rect.bottom()),
+                    );
                     ui.painter().text(
-                        egui::pos2(rect.center().x, rect.bottom() - 11.0),
+                        egui::pos2(text_slot.center().x, rect.center().y),
                         egui::Align2::CENTER_CENTER,
                         label,
                         egui::FontId::proportional(13.0),
