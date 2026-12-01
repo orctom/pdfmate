@@ -169,11 +169,13 @@ pub fn show_bottom_bar(
             if icon_btn(ui, Icon::ChevronUp, "上一条").clicked() {
                 action.search_prev = true;
             }
-            let response = ui.add(
-                egui::TextEdit::singleline(search_input)
-                    .hint_text("搜索")
-                    .desired_width(200.0),
-            );
+            let response = ui
+                .add(
+                    egui::TextEdit::singleline(search_input)
+                        .hint_text("搜索")
+                        .desired_width(200.0),
+                )
+                .on_hover_cursor(egui::CursorIcon::Text);
             let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if enter {
                 if ui.input(|i| i.modifiers.shift) {
@@ -221,11 +223,13 @@ pub fn show_bottom_bar(
                         action.prev_page = true;
                     }
 
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(page_input)
-                            .desired_width(56.0)
-                            .horizontal_align(egui::Align::Center),
-                    );
+                    let resp = ui
+                        .add(
+                            egui::TextEdit::singleline(page_input)
+                                .desired_width(56.0)
+                                .horizontal_align(egui::Align::Center),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::Text);
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         if let Ok(p) = page_input.trim().parse::<usize>() {
                             if p >= 1 && p <= total_pages {

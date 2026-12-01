@@ -2764,7 +2764,8 @@ fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
                             .font(egui::TextStyle::Monospace)
                             .desired_width(f32::INFINITY)
                             .desired_rows(28),
-                    );
+                    )
+                    .on_hover_cursor(egui::CursorIcon::Text);
                 });
         });
     if !open {
@@ -3259,12 +3260,24 @@ fn render_doc_content(
                     .link_cache
                     .get(&page_index)
                     .and_then(|links| hit_test_link(links, page_x, page_y));
+                request_page_text_if_needed(view, page_index);
+                let text_hit = view
+                    .text_cache
+                    .get(&page_index)
+                    .and_then(|t| hit_test_page_text(t, page_x, page_y))
+                    .is_some();
+                let dragging_selection = view
+                    .selection
+                    .as_ref()
+                    .is_some_and(|s| s.selecting && primary_down);
                 if stamp_hit.is_some() {
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
                 } else if link_hit.is_some() {
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Default);
-                } else {
+                } else if text_hit || dragging_selection {
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Text);
+                } else {
+                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Default);
                 }
 
                 if primary_pressed || double_clicked || triple_clicked {
@@ -3380,6 +3393,9 @@ fn render_doc_content(
             }
         }
 
+        if primary_down && view.selection.as_ref().is_some_and(|s| s.selecting) {
+            ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Text);
+        }
         if primary_released {
             if let Some(pending) = view.pending_link.take() {
                 if let Some(pos) = pointer_pos {
