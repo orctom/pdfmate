@@ -1125,14 +1125,7 @@ impl PdfMateApp {
                                     stamps,
                                 } => {
                                     if view.stamp_inflight.remove(&page_index) {
-                                        let count = stamps.len();
                                         view.stamp_cache.insert(page_index, stamps);
-                                        if count > 0 {
-                                            view.status_notice = Some(format!(
-                                                "页面 {}: 检测到 {count} 个印章/签名",
-                                                page_index + 1
-                                            ));
-                                        }
                                     }
                                 }
                                 WorkerEvent::PageStampsFailed {
