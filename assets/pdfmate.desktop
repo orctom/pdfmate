@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PdfMate
+GenericName=PDF Reader
+Comment=Fast cross-platform PDF reader built with egui and MuPDF
+Exec=pdfmate
+Icon=pdfmate
+Terminal=false
+Categories=Office;Viewer;Graphics;

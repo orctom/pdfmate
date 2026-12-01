@@ -32,7 +32,9 @@ xcrun notarytool submit dist/macos/PdfMate-*.zip --apple-id ... --team-id ... --
 xcrun stapler staple dist/macos/PdfMate.app
 ```
 
-- 应用图标：把 `assets/icon.icns` 放进仓库，脚本会自动打包并写入 `CFBundleIconFile`。
+- 应用图标：`assets/` 下已包含生成好的图标（`icon.png` / `icon.icns` / `icon.ico` / `icon_256.png`），脚本会自动打包并写入 `CFBundleIconFile`。
+- 更换图标：修改 `scripts/make_icon_assets.py` 里的绘制参数（或放入自己的 `assets/icon.png` 后跑该脚本），一键重新生成 `icon.icns` / `icon.ico` / `icon_256.png`。
+- 开发模式（`cargo run`）下 Dock 图标为系统默认；打包后的 `.app` 才显示自定义图标。
 
 ## Windows
 
@@ -40,7 +42,8 @@ xcrun stapler staple dist/macos/PdfMate.app
 
 ```powershell
 cargo build --release
-# 产物：target\release\pdfmate.exe（release 已隐藏控制台窗口）
+# 产物：target\release\pdfmate.exe（release 已隐藏控制台窗口；
+# exe 图标来自 assets/icon.ico，由 build.rs 通过 winresource 嵌入）
 ```
 
 单文件 exe 即可运行；要安装器则任选：
@@ -58,7 +61,8 @@ cargo deb
 # 产物：target/debian/pdfmate_<version>_amd64.deb
 ```
 
-`Cargo.toml` 已带 `[package.metadata.deb]`（依赖：libgl1、libxkbcommon0、libwayland-client0、libx11-6）。
+`Cargo.toml` 已带 `[package.metadata.deb]`（依赖：libgl1、libxkbcommon0、libwayland-client0、libx11-6），
+并附带桌面文件（`assets/pdfmate.desktop`）与应用图标（hicolor 256/1024），安装后在应用列表可见。
 
 AppImage（面向多发行版，规避 glibc 差异）：
 
