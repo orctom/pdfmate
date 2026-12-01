@@ -3091,6 +3091,21 @@ fn apply_theme_preference(
     } else {
         egui::Visuals::light()
     };
+    if effective_eye_care(pref) {
+        let canvas = EYE_CARE_CANVAS;
+        let border = Color32::from_rgb(224, 214, 170);
+        visuals.panel_fill = canvas;
+        visuals.window_fill = canvas;
+        visuals.extreme_bg_color = Color32::from_rgb(246, 239, 204);
+        visuals.faint_bg_color = Color32::from_rgb(240, 232, 196);
+        visuals.code_bg_color = canvas;
+        visuals.window_stroke = egui::Stroke::new(1.0, border);
+        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, border);
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(238, 230, 192);
+        visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(238, 230, 192);
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(232, 223, 182);
+        visuals.widgets.active.weak_bg_fill = Color32::from_rgb(226, 216, 172);
+    }
     // Uniform arrow cursor on interactive widgets; I-beam stays limited to
     // selectable document text and text inputs (egui sets those itself).
     visuals.interact_cursor = Some(egui::CursorIcon::Default);
