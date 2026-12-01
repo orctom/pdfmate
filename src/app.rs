@@ -3086,6 +3086,19 @@ fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
     raise(ctx, "stamp_modal_shield");
     raise(ctx, "证书信息");
     raise(ctx, "证书详情");
+
+    // Diagnostic: what layer is actually on top over the info window title?
+    let info_rect = ctx.memory(|m| m.area_rect(egui::Id::new("证书信息")));
+    if let Some(r) = info_rect {
+        let probe = egui::pos2(r.left() + 20.0, r.top() + 8.0);
+        let top = ctx.layer_id_at(probe);
+        log::debug!(
+            "modal z: info_rect={:?} top_at_info_title={}",
+            r,
+            top.map(|l| l.id.short_debug_format())
+                .unwrap_or_else(|| "none".into())
+        );
+    }
 }
 
 /// Read-only monospace text view whose selection highlight is painted
@@ -3146,6 +3159,13 @@ fn render_selectable_text_view(ui: &mut egui::Ui, text: &str, id_src: &str, view
     } else {
         Color32::from_rgba_unmultiplied(168, 203, 255, 102)
     };
+    if sel_anchor != sel_focus {
+        log::debug!(
+            "cert selection highlight: dark_mode={} color={:?}",
+            dark_mode,
+            highlight
+        );
+    }
     ui.painter().galley(rect.min, galley.clone(), text_color);
     if sel_anchor != sel_focus {
         let (start, end) = (sel_anchor.min(sel_focus), sel_anchor.max(sel_focus));
