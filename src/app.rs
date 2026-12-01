@@ -3092,11 +3092,21 @@ fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
     if let Some(r) = info_rect {
         let probe = egui::pos2(r.left() + 20.0, r.top() + 8.0);
         let top = ctx.layer_id_at(probe);
+        let name = top.map(|l| {
+            if l.id == egui::Id::new("证书信息") {
+                "证书信息"
+            } else if l.id == egui::Id::new("证书详情") {
+                "证书详情"
+            } else if l.id == egui::Id::new("stamp_modal_shield") {
+                "shield"
+            } else {
+                "other"
+            }
+        });
         log::debug!(
             "modal z: info_rect={:?} top_at_info_title={}",
             r,
-            top.map(|l| l.id.short_debug_format())
-                .unwrap_or_else(|| "none".into())
+            name.unwrap_or("none")
         );
     }
 }
@@ -3153,11 +3163,19 @@ fn render_selectable_text_view(ui: &mut egui::Ui, text: &str, id_src: &str, view
     // Selection rects painted AFTER the galley, exactly like the page
     // selection: the translucent highlight also overlays the glyphs so the
     // look matches the document view.
+    //
+    // IMPORTANT: build the color with `from_rgba_premultiplied` (sRGB-space
+    // premultiply, stored as-is) to match the page GL highlight, which feeds
+    // `r/255*a` straight into a ONE/ONE_MINUS_SRC_ALPHA blend.
+    // `from_rgba_unmultiplied` would premultiply in LINEAR space and render
+    // visibly darker.
     let dark_mode = ui.visuals().dark_mode;
     let highlight = if dark_mode {
-        Color32::from_rgba_unmultiplied(85, 90, 100, 115)
+        // (85,90,100) * 0.45
+        Color32::from_rgba_premultiplied(38, 41, 45, 115)
     } else {
-        Color32::from_rgba_unmultiplied(168, 203, 255, 102)
+        // (168,203,255) * 0.40
+        Color32::from_rgba_premultiplied(67, 81, 102, 102)
     };
     if sel_anchor != sel_focus {
         log::debug!(
