@@ -21,8 +21,8 @@ pub fn from_mupdf_outline(
             } else {
                 n.title.clone()
             };
-            let page_index = n.page.and_then(|p| {
-                let idx = p as usize;
+            let page_index = n.dest.as_ref().and_then(|d| {
+                let idx = d.loc.page_number as usize;
                 if idx < page_count {
                     Some(idx)
                 } else {
@@ -66,10 +66,15 @@ mod tests {
         let outlines = vec![mupdf::Outline {
             title: "Bad".to_string(),
             uri: None,
-            page: Some(99),
+            dest: Some(mupdf::link::LinkDestination {
+                loc: mupdf::document::Location {
+                    chapter: 0,
+                    page_in_chapter: 99,
+                    page_number: 99,
+                },
+                kind: mupdf::destination::DestinationKind::Fit,
+            }),
             down: vec![],
-            x: 0.0,
-            y: 0.0,
         }];
         let mut next_id = 1;
         let nodes = from_mupdf_outline(&outlines, &mut next_id, 3);

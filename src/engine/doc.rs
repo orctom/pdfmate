@@ -111,7 +111,7 @@ impl PdfDoc {
         let ctm = Matrix::new_scale(scale, scale);
         let cs = Colorspace::device_rgb();
         let pixmap =
-            page.to_pixmap(&ctm, &cs, 0.0, true)
+            page.to_pixmap(&ctm, &cs, false, true)
                 .map_err(|e| EngineError::RenderFailed {
                     page: index,
                     message: e.to_string(),
@@ -193,7 +193,7 @@ impl PdfDoc {
         })?;
         let bounds_pt = (bounds.x0, bounds.y0, bounds.x1, bounds.y1);
         let text_page = page
-            .to_text_page(mupdf::TextPageOptions::PRESERVE_LIGATURES)
+            .to_text_page(mupdf::TextPageFlags::PRESERVE_LIGATURES)
             .map_err(|e| EngineError::RenderFailed {
                 page: index,
                 message: format!("text page failed: {e}"),
@@ -275,14 +275,14 @@ impl PdfDoc {
             if bounds_pt.2 <= bounds_pt.0 || bounds_pt.3 <= bounds_pt.1 {
                 continue;
             }
-            let target_page = {
-                let p = link.page as usize;
+            let target_page = link.dest.as_ref().and_then(|d| {
+                let p = d.loc.page_number as usize;
                 if p < self.page_count {
                     Some(p)
                 } else {
                     None
                 }
-            };
+            });
             out.push(crate::task::protocol::LinkAnnotation {
                 bounds_pt,
                 target_page,
@@ -338,8 +338,8 @@ impl PdfDoc {
 }
 
 /// Best-effort extraction of signature/stamp widgets from a PDF page.
-/// Uses mupdf-sys directly because mupdf-rs 0.4.4 does not expose annotation
-/// rects or widget/signature APIs.
+/// Uses mupdf-sys directly for signature dict/cert details not exposed by
+/// mupdf-rs 0.8.x high-level widget APIs.
 unsafe fn extract_page_stamps_sys(
     page: &mupdf::Page,
 ) -> Vec<crate::task::protocol::StampAnnotation> {
@@ -354,7 +354,6 @@ unsafe fn extract_page_stamps_sys(
     #[repr(C)]
     struct PageMirror {
         inner: *mut fz_page,
-        _doc: *mut fz_document,
     }
 
     let ctx = {
@@ -383,16 +382,15 @@ unsafe fn extract_page_stamps_sys(
         let key = annot as usize;
         if seen.insert(key) {
             let subtype = pdf_annot_type(ctx, annot);
-            let is_widget = subtype == pdf_annot_type_PDF_ANNOT_WIDGET;
-            let is_stamp = subtype == pdf_annot_type_PDF_ANNOT_STAMP;
+            let is_widget = subtype == PDF_ANNOT_WIDGET;
+            let is_stamp = subtype == PDF_ANNOT_STAMP;
             let widget_type = if is_widget {
                 pdf_widget_type(ctx, annot)
             } else {
                 0
             };
             let is_signed = is_widget && pdf_widget_is_signed(ctx, annot) != 0;
-            let is_sig_widget =
-                is_widget && widget_type == pdf_widget_type_PDF_WIDGET_TYPE_SIGNATURE;
+            let is_sig_widget = is_widget && widget_type == PDF_WIDGET_TYPE_SIGNATURE;
             log::debug!(
                 "annot subtype={subtype} widget={is_widget} stamp={is_stamp} widget_type={widget_type} signed={is_signed}"
             );
@@ -441,16 +439,15 @@ unsafe fn extract_page_stamps_sys(
         let key = widget as usize;
         if seen.insert(key) {
             let subtype = pdf_annot_type(ctx, widget);
-            let is_widget = subtype == pdf_annot_type_PDF_ANNOT_WIDGET;
-            let is_stamp = subtype == pdf_annot_type_PDF_ANNOT_STAMP;
+            let is_widget = subtype == PDF_ANNOT_WIDGET;
+            let is_stamp = subtype == PDF_ANNOT_STAMP;
             let widget_type = if is_widget {
                 pdf_widget_type(ctx, widget)
             } else {
                 0
             };
             let is_signed = is_widget && pdf_widget_is_signed(ctx, widget) != 0;
-            let is_sig_widget =
-                is_widget && widget_type == pdf_widget_type_PDF_WIDGET_TYPE_SIGNATURE;
+            let is_sig_widget = is_widget && widget_type == PDF_WIDGET_TYPE_SIGNATURE;
             log::debug!(
                 "widget subtype={subtype} widget={is_widget} stamp={is_stamp} widget_type={widget_type} signed={is_signed}"
             );
