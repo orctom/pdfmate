@@ -545,6 +545,8 @@ struct DocView {
     page_input: String,
     layout_cache: Option<(f32, Vec<f32>, Vec<f32>, f32)>,
     rotation_degrees: i32,
+    last_scroll_activity: Option<Instant>,
+    last_zoom_activity: Option<Instant>,
 }
 
 fn install_cjk_fonts(ctx: &egui::Context) {
@@ -899,6 +901,8 @@ impl PdfMateApp {
                                         page_input: "1".to_string(),
                                         layout_cache: None,
                                         rotation_degrees: 0,
+                                        last_scroll_activity: None,
+                                        last_zoom_activity: None,
                                     };
                                     let path_key = normalize_path_key(&view.path);
                                     self.app_state
@@ -1241,6 +1245,15 @@ fn abort_current_render(worker: &WorkerHandle) {
             }
         }
     }
+}
+
+fn set_zoom_with_activity(view: &mut DocView, zoom: f32, now: Instant) {
+    let changed = (view.zoom - zoom).abs() > f32::EPSILON;
+    view.zoom = zoom;
+    if changed {
+        view.last_zoom_activity = Some(now);
+    }
+    view.pending_zoom = Some((zoom, now));
 }
 
 fn effective_page_dim(w: f32, h: f32, rotation_degrees: i32) -> (f32, f32) {
@@ -2485,14 +2498,14 @@ impl eframe::App for PdfMateApp {
 
         if zoom_in {
             if let Some(view) = self.active_doc_mut() {
-                view.zoom = (view.zoom + ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
-                view.pending_zoom = Some((view.zoom, Instant::now()));
+                let z = (view.zoom + ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
+                set_zoom_with_activity(view, z, Instant::now());
             }
         }
         if zoom_out {
             if let Some(view) = self.active_doc_mut() {
-                view.zoom = (view.zoom - ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
-                view.pending_zoom = Some((view.zoom, Instant::now()));
+                let z = (view.zoom - ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
+                set_zoom_with_activity(view, z, Instant::now());
             }
         }
         if rotate_cw {
@@ -2512,8 +2525,8 @@ impl eframe::App for PdfMateApp {
                 if let Some((w, h)) = view.page_sizes_pt.first() {
                     let ew = effective_page_dim(*w, *h, view.rotation_degrees).0;
                     let target = (available_width - 40.0) / ew.max(1.0);
-                    view.zoom = target.clamp(MIN_ZOOM, MAX_ZOOM);
-                    view.pending_zoom = Some((view.zoom, Instant::now()));
+                    let z = target.clamp(MIN_ZOOM, MAX_ZOOM);
+                    set_zoom_with_activity(view, z, Instant::now());
                 }
             }
         }
@@ -2545,8 +2558,7 @@ impl eframe::App for PdfMateApp {
                         view.pending_scroll_y = None;
                         view.scroll_to_page = None;
                     }
-                    view.zoom = new_zoom;
-                    view.pending_zoom = Some((view.zoom, Instant::now()));
+                    set_zoom_with_activity(view, new_zoom, Instant::now());
                 }
             }
         }
@@ -3762,7 +3774,11 @@ fn render_doc_content(
         }
         let scroll_offset = ui.clip_rect().top() - rect.top();
         let viewport_h = ui.clip_rect().height();
+        let prev_scroll_y = view.last_scroll_y;
         view.last_scroll_y = scroll_offset.max(0.0);
+        if (view.last_scroll_y - prev_scroll_y).abs() > 0.5 {
+            view.last_scroll_activity = Some(Instant::now());
+        }
 
         let Some(range) = visible_page_range(
             &tops,
@@ -3794,6 +3810,15 @@ fn render_doc_content(
         let target_bucket = view.render_zoom_bucket;
         let scroll_delta = ui.ctx().input(|i| i.smooth_scroll_delta.y.abs());
         let scrolling_fast = scroll_delta > 80.0;
+        let scroll_recent = view
+            .last_scroll_activity
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(250));
+        let zoom_recent = view
+            .last_zoom_activity
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(250));
+        let zoom_settling = view.pending_zoom.is_some();
+        let interacting = scrolling_fast || scroll_recent || zoom_settling || zoom_recent;
+        let scrolling_fast = scrolling_fast || scroll_recent || zoom_recent;
         let dispatch_bucket = if scrolling_fast {
             ((target_bucket / 2) / 10 * 10).max(25)
         } else {
@@ -3819,7 +3844,6 @@ fn render_doc_content(
             (mid - center_y).abs() as i32
         });
 
-        let zoom_settling = view.pending_zoom.is_some();
         let full_ppp = ui.ctx().pixels_per_point();
         let effective_ppp = if scrolling_fast {
             1.0f32.min(full_ppp)
@@ -3829,7 +3853,7 @@ fn render_doc_content(
         let effective_dpr = dpr_bucket(effective_ppp);
         let full_dpr = dpr_bucket(full_ppp);
         for page_index in want {
-            if zoom_settling || scrolling_fast {
+            if interacting {
                 break;
             }
             if view.inflight.len() >= MAX_INFLIGHT_RENDERS {
@@ -3867,8 +3891,7 @@ fn render_doc_content(
         // Idle pre-render: fill spare slots with offscreen pages so later
         // scrolling finds them cached. Foreground dispatch above has priority;
         // zoom changes bump request_id so queued stale pre-renders are skipped.
-        let foreground_ready = !zoom_settling
-            && !scrolling_fast
+        let foreground_ready = !interacting
             && fatal.is_none()
             && range.clone().all(|p| {
                 let k = RenderKey {
@@ -3925,7 +3948,7 @@ fn render_doc_content(
         }
 
         // Draw visible pages
-        let max_tex_uploads = if scrolling_fast {
+        let max_tex_uploads = if interacting {
             0
         } else {
             MAX_TEXTURE_UPLOADS_PER_FRAME
