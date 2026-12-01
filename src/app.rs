@@ -1268,6 +1268,45 @@ fn set_zoom_with_activity(view: &mut DocView, zoom: f32, now: Instant) {
     view.pending_zoom = Some((zoom, now));
 }
 
+/// Set a new zoom and record the anchor that keeps the zoomed content stable.
+/// `Pointer` anchoring is used when the pointer is inside the document area;
+/// otherwise (status bar buttons, no pointer) the viewport center is used.
+fn set_zoom_anchored(view: &mut DocView, zoom: f32, pointer_pos: Option<egui::Pos2>, now: Instant) {
+    if (view.zoom - zoom).abs() > f32::EPSILON {
+        let anchor = pointer_pos
+            .zip(view.last_viewport)
+            .map(|(pos, r)| {
+                if r.contains(pos) {
+                    (ZoomAnchorMode::Pointer, pos)
+                } else {
+                    (ZoomAnchorMode::Center, r.center())
+                }
+            })
+            .or_else(|| {
+                view.last_viewport
+                    .map(|r| (ZoomAnchorMode::Center, r.center()))
+            });
+        if let Some((mode, pos)) = anchor {
+            log::debug!(
+                "zoom anchor set: mode={:?} pos=({:.1},{:.1}) old={:.3} new={:.3}",
+                mode,
+                pos.x,
+                pos.y,
+                view.zoom,
+                zoom
+            );
+            view.zoom_anchor = Some(ZoomAnchor {
+                anchor: mode,
+                pointer_pos: pos,
+                old_zoom: view.zoom,
+            });
+            view.pending_scroll_y = None;
+            view.scroll_to_page = None;
+        }
+    }
+    set_zoom_with_activity(view, zoom, now);
+}
+
 fn effective_page_dim(w: f32, h: f32, rotation_degrees: i32) -> (f32, f32) {
     let rot = rotation_degrees.rem_euclid(360);
     if rot == 90 || rot == 270 {
@@ -2508,16 +2547,17 @@ impl eframe::App for PdfMateApp {
             }
         }
 
+        let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
         if zoom_in {
             if let Some(view) = self.active_doc_mut() {
                 let z = (view.zoom + ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
-                set_zoom_with_activity(view, z, Instant::now());
+                set_zoom_anchored(view, z, pointer_pos, Instant::now());
             }
         }
         if zoom_out {
             if let Some(view) = self.active_doc_mut() {
                 let z = (view.zoom - ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
-                set_zoom_with_activity(view, z, Instant::now());
+                set_zoom_anchored(view, z, pointer_pos, Instant::now());
             }
         }
         if rotate_cw {
@@ -2548,15 +2588,13 @@ impl eframe::App for PdfMateApp {
                         ew,
                         z
                     );
-                    set_zoom_with_activity(view, z, Instant::now());
+                    set_zoom_anchored(view, z, pointer_pos, Instant::now());
                 }
             }
         }
 
         let zoom_delta = ctx.input(|i| i.zoom_delta());
         let ctrl_scroll = ctx.input(|i| i.modifiers.ctrl && i.raw_scroll_delta.y != 0.0);
-        let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
-
         let zoom_factor = if (zoom_delta - 1.0).abs() > 0.001 {
             Some(zoom_delta)
         } else if ctrl_scroll {
@@ -2572,31 +2610,7 @@ impl eframe::App for PdfMateApp {
                 let old_zoom = view.zoom;
                 let new_zoom = (view.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
                 if (new_zoom - old_zoom).abs() > f32::EPSILON {
-                    let anchor = pointer_pos.zip(view.last_viewport).map(|(pos, r)| {
-                        if r.contains(pos) {
-                            (ZoomAnchorMode::Pointer, pos)
-                        } else {
-                            (ZoomAnchorMode::Center, r.center())
-                        }
-                    });
-                    if let Some((mode, pos)) = anchor {
-                        log::debug!(
-                            "zoom anchor set: mode={:?} pos=({:.1},{:.1}) old={:.3} new={:.3}",
-                            mode,
-                            pos.x,
-                            pos.y,
-                            old_zoom,
-                            new_zoom
-                        );
-                        view.zoom_anchor = Some(ZoomAnchor {
-                            anchor: mode,
-                            pointer_pos: pos,
-                            old_zoom,
-                        });
-                        view.pending_scroll_y = None;
-                        view.scroll_to_page = None;
-                    }
-                    set_zoom_with_activity(view, new_zoom, Instant::now());
+                    set_zoom_anchored(view, new_zoom, pointer_pos, Instant::now());
                 }
             }
         }
@@ -3423,9 +3437,10 @@ fn render_doc(
                     }
                 } else {
                     // Center mode: keep the content point at the viewport
-                    // center stationary: new_off = off - h/2 + ratio*h/2.
+                    // center stationary, same math as pointer anchoring with
+                    // cursor = h/2: new_off = r*off + (r-1)*h/2.
                     let half = viewport.height() / 2.0;
-                    v_state.offset.y = (v_state.offset.y - half + ratio * half).max(0.0);
+                    v_state.offset.y = anchored_scroll_y(v_state.offset.y, half, ratio);
                 }
                 log::debug!(
                     "anchor applied: mode={:?} ratio={:.3} offset->{:.1} (clip h={:.1})",
