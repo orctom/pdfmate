@@ -3971,10 +3971,28 @@ fn render_doc_content(
             }
 
             if !drew {
+                let (bg, stroke, text_color) = if dark_pages {
+                    (
+                        Color32::from_gray(40),
+                        Color32::from_gray(80),
+                        Color32::LIGHT_GRAY,
+                    )
+                } else if eye_care {
+                    (
+                        Color32::from_rgb(245, 238, 204),
+                        Color32::from_rgb(224, 214, 170),
+                        Color32::from_rgb(120, 110, 80),
+                    )
+                } else {
+                    (
+                        Color32::from_gray(245),
+                        Color32::from_gray(210),
+                        Color32::from_gray(120),
+                    )
+                };
+                ui.painter().rect_filled(page_rect, 2.0, bg);
                 ui.painter()
-                    .rect_filled(page_rect, 2.0, Color32::from_gray(40));
-                ui.painter()
-                    .rect_stroke(page_rect, 2.0, Stroke::new(1.0, Color32::from_gray(80)));
+                    .rect_stroke(page_rect, 2.0, Stroke::new(1.0, stroke));
                 let label = if view.failed.contains(&key) {
                     format!("Failed to render page {}", page_index + 1)
                 } else {
@@ -3985,7 +4003,7 @@ fn render_doc_content(
                     egui::Align2::CENTER_CENTER,
                     label,
                     egui::FontId::proportional(16.0),
-                    Color32::LIGHT_GRAY,
+                    text_color,
                 );
             }
 
