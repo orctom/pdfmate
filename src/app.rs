@@ -2834,7 +2834,6 @@ impl eframe::App for PdfMateApp {
             view.last_viewport = Some(central.response.rect);
             render_properties_modal(ctx, view);
             render_stamp_modal(ctx, view);
-            render_stamp_cert_detail(ctx, view);
         }
 
         if let Some(message) = doc_fatal {
@@ -3004,7 +3003,6 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
     };
     show_modal_shield(ctx, "stamp_modal_shield", "证书信息");
     let mut open = true;
-    let mut open_detail = false;
     let screen = ctx.screen_rect();
     egui::Window::new("证书信息")
         .open(&mut open)
@@ -3049,13 +3047,29 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
                     }
                 });
             ui.add_space(8.0);
-            if ui.button("查看证书").clicked() {
-                open_detail = true;
+            let collapsing = egui::CollapsingHeader::new(egui::WidgetText::from("查看证书"))
+                .default_open(view.stamp_detail_open)
+                .show(ui, |ui| {
+                    let text = if stamp.cert_detail.trim().is_empty() {
+                        "未能解析证书详情（可能缺少 openssl 或签名内容为空）".to_string()
+                    } else {
+                        format_cert_detail_for_display(&stamp.cert_detail)
+                    };
+                    // Custom read-only view: selection is painted behind the
+                    // text so the highlight changes the background only.
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .max_height(280.0)
+                        .show(ui, |ui| {
+                            render_selectable_text_view(ui, &text, view);
+                        });
+                });
+            // Track section state; dropping the section drops the selection.
+            view.stamp_detail_open = collapsing.openness > 0.5;
+            if collapsing.header_response.clicked() {
+                view.cert_detail_selection = None;
             }
         });
-    if open_detail {
-        view.stamp_detail_open = true;
-    }
     // ESC closes the whole modal stack.
     let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     if !open || esc {
@@ -3065,93 +3079,10 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
     }
 }
 
-fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
-    if !view.stamp_detail_open {
-        return;
-    }
-    let Some(stamp) = view.open_stamp.clone() else {
-        view.stamp_detail_open = false;
-        view.cert_detail_selection = None;
-        return;
-    };
-    let mut open = true;
-    let screen = ctx.screen_rect();
-    egui::Window::new("证书详情")
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(true)
-        .default_width(760.0)
-        .default_height(560.0)
-        // No `.anchor` so the window can be dragged by its title bar.
-        .default_pos(screen.center() - egui::vec2(380.0, 280.0))
-        .show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    let text = if stamp.cert_detail.trim().is_empty() {
-                        "未能解析证书详情（可能缺少 openssl 或签名内容为空）".to_string()
-                    } else {
-                        format_cert_detail_for_display(&stamp.cert_detail)
-                    };
-                    // Custom read-only view: selection is painted behind the
-                    // text so the highlight changes the background only.
-                    render_selectable_text_view(ui, &text, "cert_detail_text", view);
-                });
-        });
-    if !open {
-        view.stamp_detail_open = false;
-        view.cert_detail_selection = None;
-        return;
-    }
-    // Deterministic stacking: doc/shield < info window < cert window,
-    // re-applied every frame so reopening (including after ESC) cannot
-    // leave the detail window trapped underneath and the dim only covers
-    // the document, never the info window itself.
-    let raise = |ctx: &egui::Context, title: &str| {
-        ctx.memory_mut(|m| {
-            m.areas_mut()
-                .move_to_top(LayerId::new(egui::Order::Middle, egui::Id::new(title)));
-        });
-    };
-    raise(ctx, "stamp_modal_shield");
-    raise(ctx, "证书信息");
-    raise(ctx, "证书详情");
-
-    // Diagnostic: what layer is actually on top over the info window title?
-    // Only logged when the answer changes, so idle frames stay quiet.
-    let info_rect = ctx.memory(|m| m.area_rect(egui::Id::new("证书信息")));
-    if let Some(r) = info_rect {
-        let probe = egui::pos2(r.left() + 20.0, r.top() + 8.0);
-        let name = ctx.layer_id_at(probe).map(|l| {
-            if l.id == egui::Id::new("证书信息") {
-                "证书信息"
-            } else if l.id == egui::Id::new("证书详情") {
-                "证书详情"
-            } else if l.id == egui::Id::new("stamp_modal_shield") {
-                "shield"
-            } else {
-                "other"
-            }
-        });
-        let log_id = egui::Id::new("last_modal_z_log");
-        let prev: Option<String> = ctx.data_mut(|d| d.get_temp(log_id).map(|s: String| s));
-        let msg = format!(
-            "modal z: info_rect={:?} top_at_info_title={}",
-            r,
-            name.unwrap_or("none")
-        );
-        if prev.as_deref() != Some(msg.as_str()) {
-            log::debug!("{}", msg);
-            ctx.data_mut(|d| d.insert_temp(log_id, msg));
-        }
-    }
-}
-
 /// Read-only monospace text view whose selection highlight is painted
 /// behind the glyphs, so selecting text never changes the text color.
 /// Selection is stored as (anchor, focus) char indices in `view`.
-fn render_selectable_text_view(ui: &mut egui::Ui, text: &str, id_src: &str, view: &mut DocView) {
-    let _ = id_src;
+fn render_selectable_text_view(ui: &mut egui::Ui, text: &str, view: &mut DocView) {
     let font_id = egui::FontSelection::Style(egui::TextStyle::Monospace).resolve(ui.style());
     let text_color = ui.visuals().text_color();
     let wrap_width = ui.available_width();
