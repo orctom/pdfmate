@@ -3123,9 +3123,9 @@ fn render_selectable_text_view(ui: &mut egui::Ui, text: &str, id_src: &str, view
     // Selection rects painted BEFORE the galley so text keeps its color.
     let dark_mode = ui.visuals().dark_mode;
     let highlight = if dark_mode {
-        Color32::from_rgba_unmultiplied(70, 110, 160, 130)
+        Color32::from_rgba_unmultiplied(55, 95, 150, 190)
     } else {
-        Color32::from_rgba_unmultiplied(120, 170, 230, 110)
+        Color32::from_rgba_unmultiplied(85, 145, 225, 180)
     };
     if sel_anchor != sel_focus {
         let (start, end) = (sel_anchor.min(sel_focus), sel_anchor.max(sel_focus));
