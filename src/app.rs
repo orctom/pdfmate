@@ -3074,6 +3074,21 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
                 view.cert_detail_selection = None;
             }
         });
+    // Diagnostic: report the window width whenever it changes.
+    if let Some(r) = ctx.memory(|m| m.area_rect(egui::Id::new("证书信息"))) {
+        let log_id = egui::Id::new("last_info_width_log");
+        let msg = format!(
+            "cert info window: width={:.1} expanded={}",
+            r.width(),
+            view.stamp_detail_open
+        );
+        let prev: Option<String> = ctx.data_mut(|d| d.get_temp(log_id).map(|s: String| s));
+        if prev.as_deref() != Some(msg.as_str()) {
+            log::debug!("{}", msg);
+            ctx.data_mut(|d| d.insert_temp(log_id, msg));
+        }
+    }
+
     // ESC closes the whole modal stack.
     let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     if !open || esc {
