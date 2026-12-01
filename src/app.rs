@@ -559,6 +559,7 @@ struct DocView {
     last_scroll_activity: Option<Instant>,
     last_zoom_activity: Option<Instant>,
     last_viewport: Option<egui::Rect>,
+    cert_detail_selection: Option<(usize, usize)>,
 }
 
 fn install_cjk_fonts(ctx: &egui::Context) {
@@ -916,6 +917,7 @@ impl PdfMateApp {
                                         last_scroll_activity: None,
                                         last_zoom_activity: None,
                                         last_viewport: None,
+                                        cert_detail_selection: None,
                                     };
                                     let path_key = normalize_path_key(&view.path);
                                     self.app_state
@@ -3050,36 +3052,107 @@ fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
         // No `.anchor` so the window can be dragged by its title bar.
         .default_pos(screen.center() - egui::vec2(380.0, 280.0))
         .show(ctx, |ui| {
-            // Selection must change the background only, not the text color:
-            // keep the normal text stroke and use a translucent fill.
-            let dark_mode = ui.visuals().dark_mode;
-            ui.style_mut().visuals.selection.bg_fill = if dark_mode {
-                Color32::from_rgba_unmultiplied(70, 110, 160, 130)
-            } else {
-                Color32::from_rgba_unmultiplied(120, 170, 230, 90)
-            };
-            ui.style_mut().visuals.selection.stroke =
-                egui::Stroke::new(0.0, ui.visuals().text_color());
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let mut text = if stamp.cert_detail.trim().is_empty() {
+                    let text = if stamp.cert_detail.trim().is_empty() {
                         "未能解析证书详情（可能缺少 openssl 或签名内容为空）".to_string()
                     } else {
                         format_cert_detail_for_display(&stamp.cert_detail)
                     };
-                    ui.add(
-                        egui::TextEdit::multiline(&mut text)
-                            .font(egui::TextStyle::Monospace)
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(28),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::Text);
+                    // Custom read-only view: selection is painted behind the
+                    // text so the highlight changes the background only.
+                    render_selectable_text_view(ui, &text, "cert_detail_text", view);
                 });
         });
     if !open {
         view.stamp_detail_open = false;
+        view.cert_detail_selection = None;
     }
+}
+
+/// Read-only monospace text view whose selection highlight is painted
+/// behind the glyphs, so selecting text never changes the text color.
+/// Selection is stored as (anchor, focus) char indices in `view`.
+fn render_selectable_text_view(ui: &mut egui::Ui, text: &str, id_src: &str, view: &mut DocView) {
+    let _ = id_src;
+    let font_id = egui::FontSelection::Style(egui::TextStyle::Monospace).resolve(ui.style());
+    let text_color = ui.visuals().text_color();
+    let wrap_width = ui.available_width();
+    let job = egui::text::LayoutJob::simple(text.to_string(), font_id, text_color, wrap_width);
+    let galley = ui.fonts(|f| f.layout_job(job));
+
+    let char_count = text.chars().count();
+    let (mut sel_anchor, mut sel_focus) = view.cert_detail_selection.unwrap_or((0, 0));
+    sel_anchor = sel_anchor.min(char_count);
+    sel_focus = sel_focus.min(char_count);
+
+    let (rect, response) = ui.allocate_exact_size(galley.size(), egui::Sense::click_and_drag());
+    let response = response.on_hover_cursor(egui::CursorIcon::Text);
+
+    if response.drag_started() || response.clicked() {
+        if let Some(pos) = response.interact_pointer_pos() {
+            let c = galley.cursor_from_pos(pos - rect.min).ccursor.index;
+            let c = c.min(char_count);
+            sel_anchor = c;
+            sel_focus = c;
+        }
+    } else if response.dragged() {
+        if let Some(pos) = response.interact_pointer_pos() {
+            sel_focus = galley.cursor_from_pos(pos - rect.min).ccursor.index;
+            sel_focus = sel_focus.min(char_count);
+        }
+    }
+    view.cert_detail_selection = Some((sel_anchor, sel_focus));
+
+    // Copy support while this modal is on screen.
+    let copy_requested = ui.input(|i| {
+        i.events.iter().any(|e| matches!(e, egui::Event::Copy))
+            || (i.key_pressed(egui::Key::C) && i.modifiers.command)
+    });
+    if copy_requested && sel_anchor != sel_focus {
+        let (start, end) = (sel_anchor.min(sel_focus), sel_anchor.max(sel_focus));
+        let selected: String = text
+            .chars()
+            .skip(start)
+            .take(end.saturating_sub(start))
+            .collect();
+        ui.ctx().copy_text(selected);
+    }
+
+    // Selection rects painted BEFORE the galley so text keeps its color.
+    let dark_mode = ui.visuals().dark_mode;
+    let highlight = if dark_mode {
+        Color32::from_rgba_unmultiplied(70, 110, 160, 130)
+    } else {
+        Color32::from_rgba_unmultiplied(120, 170, 230, 110)
+    };
+    if sel_anchor != sel_focus {
+        let (start, end) = (sel_anchor.min(sel_focus), sel_anchor.max(sel_focus));
+        let mut band: Option<Rect> = None;
+        for c in start..end {
+            let r = galley.pos_from_ccursor(egui::text::CCursor {
+                index: c,
+                prefer_next_row: true,
+            });
+            let r = Rect::from_min_max(rect.min + r.min.to_vec2(), rect.min + r.max.to_vec2());
+            match band.as_mut() {
+                Some(last) if (last.max.y - r.min.y).abs() < 1.0 => {
+                    last.max.x = last.max.x.max(r.max.x);
+                }
+                _ => {
+                    if let Some(last) = band.take() {
+                        ui.painter().rect_filled(last, 0.0, highlight);
+                    }
+                    band = Some(r);
+                }
+            }
+        }
+        if let Some(last) = band {
+            ui.painter().rect_filled(last, 0.0, highlight);
+        }
+    }
+    ui.painter().galley(rect.min, galley, text_color);
 }
 
 fn format_cert_detail_for_display(text: &str) -> String {
