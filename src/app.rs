@@ -2705,8 +2705,8 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
                         } else {
                             format!(
                                 "{}  ~  {}",
-                                display_meta_value(&stamp.cert_valid_from),
-                                display_meta_value(&stamp.cert_valid_to)
+                                format_cert_date(&stamp.cert_valid_from),
+                                format_cert_date(&stamp.cert_valid_to)
                             )
                         };
                     let signer = if !stamp.cert_subject.is_empty() {
@@ -2719,7 +2719,7 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
                         ("颁发机构", display_meta_value(&stamp.cert_issuer)),
                         ("有效期", validity_period),
                         ("有效性", display_meta_value(&stamp.validity)),
-                        ("签名时间", display_meta_value(&stamp.date)),
+                        ("签名时间", format_cert_date(&stamp.date)),
                     ];
                     for (label, value) in rows {
                         ui.label(label);
@@ -2750,14 +2750,6 @@ fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
         return;
     };
     let mut open = true;
-    let cert_blocks = split_cert_blocks(&stamp.cert_detail);
-    let cert_count = cert_blocks
-        .len()
-        .max(if stamp.cert_detail.contains("Certificate:") {
-            1
-        } else {
-            0
-        });
     egui::Window::new("证书详情")
         .open(&mut open)
         .collapsible(false)
@@ -2769,52 +2761,17 @@ fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!("证书数量（含 CA）: {cert_count}"))
-                                .strong(),
-                        );
-                        ui.separator();
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "有效性: {}",
-                                display_meta_value(&stamp.validity)
-                            ))
-                            .strong(),
-                        );
-                    });
-                    ui.add_space(8.0);
-
-                    if cert_blocks.is_empty() {
-                        ui.label("未能解析证书详情（可能缺少 openssl 或签名内容为空）。");
-                        return;
-                    }
-
-                    for (i, block) in cert_blocks.iter().enumerate() {
-                        let title = if i == 0 {
-                            "签名证书".to_string()
-                        } else {
-                            format!("CA 证书 {i}")
-                        };
-                        egui::CollapsingHeader::new(egui::RichText::new(title).strong())
-                            .default_open(i == 0)
-                            .show(ui, |ui| {
-                                render_cert_fields(ui, block);
-                            });
-                        ui.add_space(6.0);
-                    }
-
-                    egui::CollapsingHeader::new("原始详情")
-                        .default_open(false)
-                        .show(ui, |ui| {
-                            let mut text = stamp.cert_detail.clone();
-                            ui.add(
-                                egui::TextEdit::multiline(&mut text)
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_width(f32::INFINITY)
-                                    .desired_rows(16),
-                            );
-                        });
+                    let mut text = if stamp.cert_detail.trim().is_empty() {
+                        "未能解析证书详情（可能缺少 openssl 或签名内容为空）".to_string()
+                    } else {
+                        format_cert_detail_for_display(&stamp.cert_detail)
+                    };
+                    ui.add(
+                        egui::TextEdit::multiline(&mut text)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(28),
+                    );
                 });
         });
     if !open {
@@ -2822,136 +2779,26 @@ fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
     }
 }
 
-fn split_cert_blocks(text: &str) -> Vec<String> {
-    let mut blocks: Vec<String> = Vec::new();
-    let mut current: Vec<String> = Vec::new();
-    for line in text.lines() {
-        if line.trim_start().starts_with("Certificate:") && !current.is_empty() {
-            blocks.push(current.join("\n"));
-            current.clear();
-        }
-        if line.trim_start().starts_with("Certificate:") || !current.is_empty() {
-            // include from first Certificate: onward in a block
-        }
-        if line.trim_start().starts_with("Certificate:") {
-            if !current.is_empty() {
-                blocks.push(current.join("\n"));
-                current.clear();
+fn format_cert_detail_for_display(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            // Clean common openssl printable artifacts: leading ".." before readable text.
+            if let Some((k, v)) = line.split_once(':') {
+                let vs = v.trim_start();
+                if let Some(stripped) = vs.strip_prefix("..") {
+                    if !stripped.is_empty()
+                        && stripped
+                            .chars()
+                            .all(|c| !c.is_control() || c == '\n' || c == '\t')
+                    {
+                        return format!("{k}: {}", stripped);
+                    }
+                }
             }
-            current.push(line.to_string());
-        } else if !current.is_empty() {
-            current.push(line.to_string());
-        }
-    }
-    if !current.is_empty() {
-        blocks.push(current.join("\n"));
-    }
-    if blocks.is_empty() && !text.trim().is_empty() {
-        // fallback: treat whole text as one block
-        blocks.push(text.to_string());
-    }
-    blocks
-}
-
-fn render_cert_fields(ui: &mut egui::Ui, block: &str) {
-    let subject = cert_field(block, "Subject:");
-    let issuer = cert_field(block, "Issuer:");
-    let serial = cert_field(block, "Serial Number:");
-    let not_before = cert_field(block, "Not Before:");
-    let not_after = cert_field(block, "Not After :").or_else(|| cert_field(block, "Not After:"));
-    let sig_alg = cert_inline_field(block, "Signature Algorithm:");
-
-    egui::Grid::new(format!("cert_grid_{}", &block[..block.len().min(24)]))
-        .num_columns(2)
-        .spacing([12.0, 6.0])
-        .striped(true)
-        .show(ui, |ui| {
-            let rows: Vec<(&str, String)> = vec![
-                (
-                    "签名者/主体",
-                    display_dn_pretty(subject.as_deref().unwrap_or("")),
-                ),
-                (
-                    "颁发机构",
-                    display_dn_pretty(issuer.as_deref().unwrap_or("")),
-                ),
-                ("序列号", serial.unwrap_or_else(|| "-".to_string())),
-                ("生效时间", not_before.unwrap_or_else(|| "-".to_string())),
-                ("到期时间", not_after.unwrap_or_else(|| "-".to_string())),
-                ("签名算法", sig_alg.unwrap_or_else(|| "-".to_string())),
-            ];
-            for (k, v) in rows {
-                ui.label(egui::RichText::new(k).strong());
-                ui.add(egui::Label::new(v).wrap(true));
-                ui.end_row();
-            }
-        });
-}
-
-fn cert_field(block: &str, key: &str) -> Option<String> {
-    for line in block.lines() {
-        let t = line.trim();
-        if let Some(rest) = t.strip_prefix(key) {
-            let v = rest.trim();
-            if !v.is_empty() {
-                return Some(v.to_string());
-            }
-        }
-    }
-    None
-}
-
-fn cert_inline_field(block: &str, key: &str) -> Option<String> {
-    // take the last occurrence (cert-level signature alg is usually later)
-    let mut found = None;
-    for line in block.lines() {
-        let t = line.trim();
-        if let Some(rest) = t.strip_prefix(key) {
-            let v = rest.trim();
-            if !v.is_empty() {
-                found = Some(v.to_string());
-            }
-        }
-    }
-    found
-}
-
-fn display_dn_pretty(dn: &str) -> String {
-    let dn = dn.trim();
-    if dn.is_empty() {
-        return "-".to_string();
-    }
-    let parts = split_dn_parts_ui(dn);
-    if parts.is_empty() {
-        return dn.to_string();
-    }
-    parts
-        .into_iter()
-        .map(|(k, v)| {
-            let label = match k.to_ascii_uppercase().as_str() {
-                "CN" => "CN",
-                "O" => "O",
-                "OU" => "OU",
-                "C" => "C",
-                "ST" => "ST",
-                "L" => "L",
-                _ => k.as_str(),
-            };
-            format!("{label}={v}")
+            line.to_string()
         })
         .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn split_dn_parts_ui(dn: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for part in dn.split(',') {
-        let part = part.trim();
-        if let Some((k, v)) = part.split_once('=') {
-            out.push((k.trim().to_string(), v.trim().to_string()));
-        }
-    }
-    out
+        .join("\n")
 }
 
 fn display_meta_value(value: &str) -> String {
@@ -2961,6 +2808,91 @@ fn display_meta_value(value: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+fn format_cert_date(s: &str) -> String {
+    let s = s.trim();
+    if s.is_empty() {
+        return "-".to_string();
+    }
+    if let Some(formatted) = format_pdf_date(s) {
+        return formatted;
+    }
+    if let Some(formatted) = format_openssl_date(s) {
+        return formatted;
+    }
+    s.to_string()
+}
+
+fn format_pdf_date(s: &str) -> Option<String> {
+    let s = s.strip_prefix("D:").unwrap_or(s);
+    // YYYYMMDDHHmmSS[+/-HH'mm'|Z]
+    let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.len() < 8 {
+        return None;
+    }
+    let y = &digits[0..4];
+    let mo = &digits[4..6];
+    let d = &digits[6..8];
+    let hh = digits.get(8..10).unwrap_or("00");
+    let mm = digits.get(10..12).unwrap_or("00");
+    let ss = digits.get(12..14).unwrap_or("00");
+    let rest = &s[digits.len()..];
+    let tz = rest
+        .replace('\'', "")
+        .replace('Z', "+00:00")
+        .trim()
+        .to_string();
+    let tz = if tz.is_empty() {
+        String::new()
+    } else if tz.starts_with('+') || tz.starts_with('-') {
+        if tz.len() == 5 {
+            format!(" {}:{}", &tz[0..3], &tz[3..5])
+        } else {
+            format!(" {tz}")
+        }
+    } else {
+        format!(" {tz}")
+    };
+    Some(format!("{y}-{mo}-{d} {hh}:{mm}:{ss}{tz}"))
+}
+
+fn format_openssl_date(s: &str) -> Option<String> {
+    // "Dec 22 15:59:59 2026 GMT"
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    if parts.len() < 5 {
+        return None;
+    }
+    let (mon, day, time, year, tz) = if parts.len() == 5 {
+        (parts[0], parts[1], parts[2], parts[3], "")
+    } else {
+        (parts[0], parts[1], parts[2], parts[3], parts[4])
+    };
+    let month = match mon {
+        "Jan" => "01",
+        "Feb" => "02",
+        "Mar" => "03",
+        "Apr" => "04",
+        "May" => "05",
+        "Jun" => "06",
+        "Jul" => "07",
+        "Aug" => "08",
+        "Sep" => "09",
+        "Oct" => "10",
+        "Nov" => "11",
+        "Dec" => "12",
+        _ => return None,
+    };
+    if year.len() != 4 || !year.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let day = format!("{:0>2}", day);
+    let tz = if tz.is_empty() {
+        "".to_string()
+    } else {
+        format!(" {tz}")
+    };
+    Some(format!("{year}-{month}-{day} {time}{tz}"))
 }
 
 fn effective_dark_mode(pref: ThemePreference, _system_theme: Option<eframe::Theme>) -> bool {
@@ -3705,9 +3637,9 @@ fn render_doc_content(
                     };
                     let rect = map_search_rect_to_screen(sr, bounds, page_rect, zoom);
                     let fill = if dark_pages {
-                        Color32::from_rgba_unmultiplied(80, 120, 180, 8)
+                        Color32::from_rgba_unmultiplied(80, 120, 180, 5)
                     } else {
-                        Color32::from_rgba_unmultiplied(180, 210, 255, 10)
+                        Color32::from_rgba_unmultiplied(180, 210, 255, 5)
                     };
                     let stroke = if dark_pages {
                         Color32::from_rgba_unmultiplied(120, 160, 220, 35)
