@@ -489,7 +489,7 @@ struct ZoomAnchor {
     old_zoom: f32,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum ZoomAnchorMode {
     Pointer,
     Center,
@@ -2532,13 +2532,22 @@ impl eframe::App for PdfMateApp {
             }
         }
         if fit_width {
-            let available_width = ctx.available_rect().width().max(100.0);
             if let Some(view) = self.active_doc_mut() {
                 if let Some((w, h)) = view.page_sizes_pt.first() {
                     let ew = effective_page_dim(*w, *h, view.rotation_degrees).0;
                     // Fit to 90% of the visible width so wide pages keep a margin.
-                    let target = (available_width * 0.9) / ew.max(1.0);
+                    let vw = view
+                        .last_viewport
+                        .map(|r| r.width())
+                        .unwrap_or_else(|| ctx.available_rect().width());
+                    let target = (vw * 0.9) / ew.max(1.0);
                     let z = target.clamp(MIN_ZOOM, MAX_ZOOM);
+                    log::debug!(
+                        "fit_width: viewport_w={:.1} page_w={:.1} target_zoom={:.3}",
+                        vw,
+                        ew,
+                        z
+                    );
                     set_zoom_with_activity(view, z, Instant::now());
                 }
             }
@@ -2571,6 +2580,14 @@ impl eframe::App for PdfMateApp {
                         }
                     });
                     if let Some((mode, pos)) = anchor {
+                        log::debug!(
+                            "zoom anchor set: mode={:?} pos=({:.1},{:.1}) old={:.3} new={:.3}",
+                            mode,
+                            pos.x,
+                            pos.y,
+                            old_zoom,
+                            new_zoom
+                        );
                         view.zoom_anchor = Some(ZoomAnchor {
                             anchor: mode,
                             pointer_pos: pos,
@@ -3410,6 +3427,13 @@ fn render_doc(
                     let half = viewport.height() / 2.0;
                     v_state.offset.y = (v_state.offset.y - half + ratio * half).max(0.0);
                 }
+                log::debug!(
+                    "anchor applied: mode={:?} ratio={:.3} offset->{:.1} (clip h={:.1})",
+                    anchor.anchor,
+                    ratio,
+                    v_state.offset.y,
+                    viewport.height()
+                );
                 v_state.store(ui.ctx(), v_id);
             }
             egui::ScrollArea::vertical()
@@ -3835,6 +3859,16 @@ fn render_doc_content(
                 best_dist = dist;
                 current_page = page_index;
             }
+        }
+        if view.current_page != current_page {
+            log::debug!(
+                "current_page: {} -> {} (scroll_offset={:.1}, viewport_h={:.1}, zoom={:.3})",
+                view.current_page,
+                current_page,
+                scroll_offset,
+                viewport_h,
+                view.zoom
+            );
         }
         view.current_page = current_page;
 
