@@ -480,9 +480,19 @@ fn request_page_text_if_needed(view: &mut DocView, page_index: usize) {
 
 #[derive(Clone, Copy)]
 struct ZoomAnchor {
-    /// Absolute screen position of the pointer when the zoom was requested.
+    /// Where the zoom is anchored. `Pointer` keeps the content under the
+    /// pointer stable; `Center` keeps the viewport center content stable
+    /// (used when zooming via status bar buttons outside the doc area).
+    anchor: ZoomAnchorMode,
+    /// Screen position (for `Pointer`).
     pointer_pos: egui::Pos2,
     old_zoom: f32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ZoomAnchorMode {
+    Pointer,
+    Center,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -2553,18 +2563,21 @@ impl eframe::App for PdfMateApp {
                 let old_zoom = view.zoom;
                 let new_zoom = (view.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
                 if (new_zoom - old_zoom).abs() > f32::EPSILON {
-                    let pointer_in_doc = pointer_pos
-                        .zip(view.last_viewport)
-                        .is_some_and(|(pos, r)| r.contains(pos));
-                    if pointer_in_doc {
-                        if let Some(pos) = pointer_pos {
-                            view.zoom_anchor = Some(ZoomAnchor {
-                                pointer_pos: pos,
-                                old_zoom,
-                            });
-                            view.pending_scroll_y = None;
-                            view.scroll_to_page = None;
+                    let anchor = pointer_pos.zip(view.last_viewport).map(|(pos, r)| {
+                        if r.contains(pos) {
+                            (ZoomAnchorMode::Pointer, pos)
+                        } else {
+                            (ZoomAnchorMode::Center, r.center())
                         }
+                    });
+                    if let Some((mode, pos)) = anchor {
+                        view.zoom_anchor = Some(ZoomAnchor {
+                            anchor: mode,
+                            pointer_pos: pos,
+                            old_zoom,
+                        });
+                        view.pending_scroll_y = None;
+                        view.scroll_to_page = None;
                     }
                     set_zoom_with_activity(view, new_zoom, Instant::now());
                 }
@@ -3353,13 +3366,16 @@ fn render_doc(
     // derived from this Ui; adjust its x offset here.
     if let Some(anchor) = anchor {
         let viewport = ui.clip_rect();
-        let cursor_x = anchor.pointer_pos.x - viewport.left();
-        if (0.0..=viewport.width()).contains(&cursor_x) {
-            let ratio = view.zoom / anchor.old_zoom;
-            let h_id = ui.make_persistent_id(egui::Id::new(("doc_scroll_h", tab_id)));
-            let mut h_state = egui::scroll_area::State::load(ui.ctx(), h_id).unwrap_or_default();
-            h_state.offset.x = anchored_scroll_y(h_state.offset.x, cursor_x, ratio).max(0.0);
-            h_state.store(ui.ctx(), h_id);
+        let ratio = view.zoom / anchor.old_zoom;
+        if anchor.anchor == ZoomAnchorMode::Pointer {
+            let cursor_x = anchor.pointer_pos.x - viewport.left();
+            if (0.0..=viewport.width()).contains(&cursor_x) {
+                let h_id = ui.make_persistent_id(egui::Id::new(("doc_scroll_h", tab_id)));
+                let mut h_state =
+                    egui::scroll_area::State::load(ui.ctx(), h_id).unwrap_or_default();
+                h_state.offset.x = anchored_scroll_y(h_state.offset.x, cursor_x, ratio).max(0.0);
+                h_state.store(ui.ctx(), h_id);
+            }
         }
     }
 
@@ -3379,15 +3395,22 @@ fn render_doc(
             // before it loads its state.
             if let Some(anchor) = anchor {
                 let viewport = ui.clip_rect();
-                let cursor_y = anchor.pointer_pos.y - viewport.top();
-                if (0.0..=viewport.height()).contains(&cursor_y) {
-                    let ratio = view.zoom / anchor.old_zoom;
-                    let v_id = ui.make_persistent_id(egui::Id::new(("doc_scroll_v", tab_id)));
-                    let mut v_state =
-                        egui::scroll_area::State::load(ui.ctx(), v_id).unwrap_or_default();
-                    v_state.offset.y = anchored_scroll_y(v_state.offset.y, cursor_y, ratio);
-                    v_state.store(ui.ctx(), v_id);
+                let ratio = view.zoom / anchor.old_zoom;
+                let v_id = ui.make_persistent_id(egui::Id::new(("doc_scroll_v", tab_id)));
+                let mut v_state =
+                    egui::scroll_area::State::load(ui.ctx(), v_id).unwrap_or_default();
+                if anchor.anchor == ZoomAnchorMode::Pointer {
+                    let cursor_y = anchor.pointer_pos.y - viewport.top();
+                    if (0.0..=viewport.height()).contains(&cursor_y) {
+                        v_state.offset.y = anchored_scroll_y(v_state.offset.y, cursor_y, ratio);
+                    }
+                } else {
+                    // Center mode: keep the content point at the viewport
+                    // center stationary: new_off = off - h/2 + ratio*h/2.
+                    let half = viewport.height() / 2.0;
+                    v_state.offset.y = (v_state.offset.y - half + ratio * half).max(0.0);
                 }
+                v_state.store(ui.ctx(), v_id);
             }
             egui::ScrollArea::vertical()
                 .id_source(("doc_scroll_v", tab_id))
