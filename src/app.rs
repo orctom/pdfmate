@@ -3050,6 +3050,16 @@ fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
         // No `.anchor` so the window can be dragged by its title bar.
         .default_pos(screen.center() - egui::vec2(380.0, 280.0))
         .show(ctx, |ui| {
+            // Selection must change the background only, not the text color:
+            // keep the normal text stroke and use a translucent fill.
+            let dark_mode = ui.visuals().dark_mode;
+            ui.style_mut().visuals.selection.bg_fill = if dark_mode {
+                Color32::from_rgba_unmultiplied(70, 110, 160, 130)
+            } else {
+                Color32::from_rgba_unmultiplied(120, 170, 230, 90)
+            };
+            ui.style_mut().visuals.selection.stroke =
+                egui::Stroke::new(0.0, ui.visuals().text_color());
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
