@@ -19,6 +19,7 @@ open = "5"
 
 # Pin and verify API during implementation; adjust to latest compatible mupdf-rs if needed.
 mupdf = "0.4"
+mupdf-sys = "0.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

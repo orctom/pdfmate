@@ -49,6 +49,17 @@ pub struct LinkAnnotation {
 }
 
 #[derive(Debug, Clone)]
+pub struct StampAnnotation {
+    pub bounds_pt: (f32, f32, f32, f32),
+    pub is_signed: bool,
+    pub field_name: String,
+    pub signer: String,
+    pub reason: String,
+    pub location: String,
+    pub date: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct DocumentProperties {
     pub title: String,
     pub author: String,
@@ -82,6 +93,10 @@ pub enum Command {
         request_id: u64,
     },
     GetPageLinks {
+        page_index: usize,
+        request_id: u64,
+    },
+    GetPageStamps {
         page_index: usize,
         request_id: u64,
     },
@@ -146,6 +161,16 @@ pub enum WorkerEvent {
         links: Vec<LinkAnnotation>,
     },
     PageLinksFailed {
+        request_id: u64,
+        page_index: usize,
+        message: String,
+    },
+    PageStampsReady {
+        request_id: u64,
+        page_index: usize,
+        stamps: Vec<StampAnnotation>,
+    },
+    PageStampsFailed {
         request_id: u64,
         page_index: usize,
         message: String,

@@ -315,6 +315,36 @@ fn handle_command(
             }
             LoopControl::Continue
         }
+        Command::GetPageStamps {
+            page_index,
+            request_id,
+        } => {
+            let Some(doc) = doc.as_ref() else {
+                let _ = event_tx.send(WorkerEvent::PageStampsFailed {
+                    request_id,
+                    page_index,
+                    message: "no document open".to_string(),
+                });
+                return LoopControl::Continue;
+            };
+            match doc.extract_page_stamps(page_index) {
+                Ok(stamps) => {
+                    let _ = event_tx.send(WorkerEvent::PageStampsReady {
+                        request_id,
+                        page_index,
+                        stamps,
+                    });
+                }
+                Err(e) => {
+                    let _ = event_tx.send(WorkerEvent::PageStampsFailed {
+                        request_id,
+                        page_index,
+                        message: e.to_string(),
+                    });
+                }
+            }
+            LoopControl::Continue
+        }
         Command::GetDocumentProperties { request_id } => {
             let Some(doc) = doc.as_ref() else {
                 let _ = event_tx.send(WorkerEvent::DocumentPropertiesFailed {

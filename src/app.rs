@@ -381,6 +381,17 @@ fn hit_test_link(
     })
 }
 
+fn hit_test_stamp(
+    stamps: &[crate::task::protocol::StampAnnotation],
+    page_x: f32,
+    page_y: f32,
+) -> Option<usize> {
+    stamps.iter().position(|s| {
+        let (x0, y0, x1, y1) = s.bounds_pt;
+        page_x >= x0 && page_x <= x1 && page_y >= y0 && page_y <= y1
+    })
+}
+
 fn classify_link_target(link: &crate::task::protocol::LinkAnnotation) -> LinkTarget {
     if let Some(p) = link.target_page {
         return LinkTarget::InternalPage(p);
@@ -420,6 +431,19 @@ fn request_page_links_if_needed(view: &mut DocView, page_index: usize) {
     let request_id = view.link_request_id;
     view.link_inflight.insert(page_index);
     let _ = view.worker.cmd_tx.send(Command::GetPageLinks {
+        page_index,
+        request_id,
+    });
+}
+
+fn request_page_stamps_if_needed(view: &mut DocView, page_index: usize) {
+    if view.stamp_cache.contains_key(&page_index) || view.stamp_inflight.contains(&page_index) {
+        return;
+    }
+    view.stamp_request_id += 1;
+    let request_id = view.stamp_request_id;
+    view.stamp_inflight.insert(page_index);
+    let _ = view.worker.cmd_tx.send(Command::GetPageStamps {
         page_index,
         request_id,
     });
@@ -496,6 +520,10 @@ struct DocView {
     link_inflight: HashSet<usize>,
     link_request_id: u64,
     pending_link: Option<PendingLink>,
+    stamp_cache: HashMap<usize, Vec<crate::task::protocol::StampAnnotation>>,
+    stamp_inflight: HashSet<usize>,
+    stamp_request_id: u64,
+    open_stamp: Option<crate::task::protocol::StampAnnotation>,
     status_notice: Option<String>,
     properties: Option<crate::task::protocol::DocumentProperties>,
     properties_request_id: u64,
@@ -839,6 +867,10 @@ impl PdfMateApp {
                                         link_inflight: HashSet::new(),
                                         link_request_id: 0,
                                         pending_link: None,
+                                        stamp_cache: HashMap::new(),
+                                        stamp_inflight: HashSet::new(),
+                                        stamp_request_id: 0,
+                                        open_stamp: None,
                                         status_notice: None,
                                         properties: None,
                                         properties_request_id: 0,
@@ -1083,6 +1115,24 @@ impl PdfMateApp {
                                 } => {
                                     if accept_link_response(&mut view.link_inflight, page_index) {
                                         log::warn!("page links failed: {page_index}: {message}");
+                                    }
+                                }
+                                WorkerEvent::PageStampsReady {
+                                    request_id: _,
+                                    page_index,
+                                    stamps,
+                                } => {
+                                    if view.stamp_inflight.remove(&page_index) {
+                                        view.stamp_cache.insert(page_index, stamps);
+                                    }
+                                }
+                                WorkerEvent::PageStampsFailed {
+                                    request_id: _,
+                                    page_index,
+                                    message,
+                                } => {
+                                    if view.stamp_inflight.remove(&page_index) {
+                                        log::warn!("page stamps failed: {page_index}: {message}");
                                     }
                                 }
                                 WorkerEvent::DocumentPropertiesReady { request_id, props } => {
@@ -2512,6 +2562,7 @@ impl eframe::App for PdfMateApp {
 
         if let Some(view) = self.active_doc_mut() {
             render_properties_modal(ctx, view);
+            render_stamp_modal(ctx, view);
         }
 
         if let Some(message) = doc_fatal {
@@ -2617,6 +2668,50 @@ fn render_properties_modal(ctx: &egui::Context, view: &mut DocView) {
 
     if close_clicked || !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         view.properties_open = false;
+    }
+}
+
+fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
+    let Some(stamp) = view.open_stamp.clone() else {
+        return;
+    };
+    let mut open = true;
+    egui::Window::new("证书信息")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .default_width(420.0)
+        .show(ctx, |ui| {
+            egui::Grid::new("stamp_info_grid")
+                .num_columns(2)
+                .spacing([12.0, 8.0])
+                .striped(true)
+                .show(ui, |ui| {
+                    let rows: Vec<(&str, String)> = vec![
+                        (
+                            "状态",
+                            if stamp.is_signed {
+                                "已签名".to_string()
+                            } else {
+                                "签名/印章".to_string()
+                            },
+                        ),
+                        ("签名者", display_meta_value(&stamp.signer)),
+                        ("日期", display_meta_value(&stamp.date)),
+                        ("原因", display_meta_value(&stamp.reason)),
+                        ("位置", display_meta_value(&stamp.location)),
+                        ("字段", display_meta_value(&stamp.field_name)),
+                    ];
+                    for (label, value) in rows {
+                        ui.label(label);
+                        ui.add(egui::Label::new(value).wrap(true));
+                        ui.end_row();
+                    }
+                });
+        });
+    if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        view.open_stamp = None;
     }
 }
 
@@ -2974,11 +3069,18 @@ fn render_doc_content(
                 let page_y = (pos.y - page_rect.top()) / zoom + bounds.1;
 
                 request_page_links_if_needed(view, page_index);
+                request_page_stamps_if_needed(view, page_index);
+                let stamp_hit = view
+                    .stamp_cache
+                    .get(&page_index)
+                    .and_then(|stamps| hit_test_stamp(stamps, page_x, page_y));
                 let link_hit = view
                     .link_cache
                     .get(&page_index)
                     .and_then(|links| hit_test_link(links, page_x, page_y));
-                if link_hit.is_some() {
+                if stamp_hit.is_some() {
+                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+                } else if link_hit.is_some() {
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Default);
                 } else {
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Text);
@@ -2986,7 +3088,16 @@ fn render_doc_content(
 
                 if primary_pressed || double_clicked || triple_clicked {
                     request_page_text_if_needed(view, page_index);
-                    if triple_clicked || double_clicked {
+                    if let Some(stamp_index) =
+                        stamp_hit.filter(|_| primary_pressed && !double_clicked && !triple_clicked)
+                    {
+                        view.pending_link = None;
+                        view.selection = None;
+                        view.open_stamp = view
+                            .stamp_cache
+                            .get(&page_index)
+                            .and_then(|s| s.get(stamp_index).cloned());
+                    } else if triple_clicked || double_clicked {
                         view.pending_link = None;
                         if let Some(page_text) = view.text_cache.get(&page_index).cloned() {
                             if let Some(hit) = hit_test_page_text(&page_text, page_x, page_y) {
@@ -3334,6 +3445,38 @@ fn render_doc_content(
                             Stroke::new(1.0, Color32::from_rgb(200, 100, 0)),
                         );
                     }
+                }
+            }
+
+            request_page_stamps_if_needed(view, page_index);
+            if let Some(stamps) = view.stamp_cache.get(&page_index) {
+                let bounds = view.page_bounds_pt.get(page_index).copied().unwrap_or((
+                    0.0,
+                    0.0,
+                    page_w_pt,
+                    view.page_sizes_pt[page_index].1,
+                ));
+                for stamp in stamps {
+                    let sr = crate::task::protocol::SearchRect {
+                        x0: stamp.bounds_pt.0,
+                        y0: stamp.bounds_pt.1,
+                        x1: stamp.bounds_pt.2,
+                        y1: stamp.bounds_pt.3,
+                    };
+                    let rect = map_search_rect_to_screen(sr, bounds, page_rect, zoom);
+                    let fill = if dark_pages {
+                        Color32::from_rgba_unmultiplied(80, 120, 180, 45)
+                    } else {
+                        Color32::from_rgba_unmultiplied(180, 210, 255, 55)
+                    };
+                    let stroke = if dark_pages {
+                        Color32::from_rgba_unmultiplied(120, 160, 220, 90)
+                    } else {
+                        Color32::from_rgba_unmultiplied(120, 160, 220, 100)
+                    };
+                    ui.painter().rect_filled(rect, 2.0, fill);
+                    ui.painter()
+                        .rect_stroke(rect, 2.0, Stroke::new(1.0, stroke));
                 }
             }
 

@@ -292,6 +292,26 @@ impl PdfDoc {
         Ok(out)
     }
 
+    pub fn extract_page_stamps(
+        &self,
+        index: usize,
+    ) -> Result<Vec<crate::task::protocol::StampAnnotation>, EngineError> {
+        if index >= self.page_count {
+            return Err(EngineError::PageOutOfRange {
+                page: index,
+                count: self.page_count,
+            });
+        }
+        let page = self
+            .doc
+            .load_page(index as i32)
+            .map_err(|e| EngineError::PageLoadFailed {
+                page: index,
+                message: e.to_string(),
+            })?;
+        Ok(unsafe { extract_page_stamps_sys(&page) })
+    }
+
     pub fn extract_document_properties(
         &self,
     ) -> Result<crate::task::protocol::DocumentProperties, EngineError> {
@@ -315,6 +335,128 @@ impl PdfDoc {
             encryption: get(MetadataName::Encryption),
         })
     }
+}
+
+/// Best-effort extraction of signature/stamp widgets from a PDF page.
+/// Uses mupdf-sys directly because mupdf-rs 0.4.4 does not expose annotation
+/// rects or widget/signature APIs.
+unsafe fn extract_page_stamps_sys(
+    page: &mupdf::Page,
+) -> Vec<crate::task::protocol::StampAnnotation> {
+    use mupdf_sys::*;
+
+    // mupdf-rs keeps context/page pointers pub(crate); mirror the layouts to
+    // read them. The layouts are stable for mupdf 0.4.4 (single/two pointers).
+    #[repr(C)]
+    struct CtxMirror {
+        inner: *mut fz_context,
+    }
+    #[repr(C)]
+    struct PageMirror {
+        inner: *mut fz_page,
+        _doc: *mut fz_document,
+    }
+
+    let ctx = {
+        let c = mupdf::Context::get();
+        let m: CtxMirror = std::mem::transmute_copy(&c);
+        m.inner
+    };
+    let fz_page = {
+        let m: &PageMirror = &*(page as *const mupdf::Page as *const PageMirror);
+        m.inner
+    };
+    if ctx.is_null() || fz_page.is_null() {
+        return vec![];
+    }
+
+    let pdf_page = pdf_page_from_fz_page(ctx, fz_page);
+    if pdf_page.is_null() {
+        return vec![];
+    }
+
+    let mut out = Vec::new();
+    let mut annot = pdf_first_annot(ctx, pdf_page);
+    while !annot.is_null() {
+        let subtype = pdf_annot_type(ctx, annot);
+        let is_widget = subtype == pdf_annot_type_PDF_ANNOT_WIDGET;
+        let is_stamp = subtype == pdf_annot_type_PDF_ANNOT_STAMP;
+        if is_widget || is_stamp {
+            let widget_type = if is_widget {
+                pdf_widget_type(ctx, annot)
+            } else {
+                0
+            };
+            let is_signed = is_widget && pdf_widget_is_signed(ctx, annot) != 0;
+            let is_sig_widget =
+                is_widget && widget_type == pdf_widget_type_PDF_WIDGET_TYPE_SIGNATURE;
+            if is_sig_widget || is_signed || is_stamp {
+                let rect = pdf_bound_annot(ctx, annot);
+                let bounds_pt = (
+                    rect.x0.min(rect.x1),
+                    rect.y0.min(rect.y1),
+                    rect.x0.max(rect.x1),
+                    rect.y0.max(rect.y1),
+                );
+                if bounds_pt.2 > bounds_pt.0 && bounds_pt.3 > bounds_pt.1 {
+                    let field_name = cstr_to_string(pdf_annot_field_label(ctx, annot));
+                    let (signer, reason, location, date) = signature_info_from_annot(ctx, annot);
+                    out.push(crate::task::protocol::StampAnnotation {
+                        bounds_pt,
+                        is_signed: is_signed || is_sig_widget,
+                        field_name,
+                        signer,
+                        reason,
+                        location,
+                        date,
+                    });
+                }
+            }
+        }
+        annot = pdf_next_annot(ctx, annot);
+    }
+    out
+}
+
+unsafe fn signature_info_from_annot(
+    ctx: *mut mupdf_sys::fz_context,
+    annot: *mut mupdf_sys::pdf_annot,
+) -> (String, String, String, String) {
+    use mupdf_sys::*;
+    let obj = pdf_annot_obj(ctx, annot);
+    if obj.is_null() {
+        return (String::new(), String::new(), String::new(), String::new());
+    }
+    let v = pdf_dict_gets(ctx, obj, c"V".as_ptr());
+    let sig_obj = if !v.is_null() && pdf_is_dict(ctx, v) != 0 {
+        v
+    } else {
+        obj
+    };
+    let read = |key: &std::ffi::CStr| -> String {
+        let val = pdf_dict_gets(ctx, sig_obj, key.as_ptr());
+        if val.is_null() {
+            return String::new();
+        }
+        let s = pdf_to_text_string(ctx, val);
+        cstr_to_string(s)
+    };
+    (
+        read(c"Name"),
+        read(c"Reason"),
+        read(c"Location"),
+        read(c"M"),
+    )
+}
+
+unsafe fn cstr_to_string(ptr: *const std::os::raw::c_char) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    std::ffi::CStr::from_ptr(ptr)
+        .to_string_lossy()
+        .trim()
+        .to_string()
 }
 
 #[allow(clippy::too_many_arguments)]
