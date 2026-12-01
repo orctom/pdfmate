@@ -27,8 +27,8 @@ build-linux:
 
 #: create git tag with the version number
 tag:
-	git tag -d ${version}
-	git push -d origin ${version}
+	-git tag -d ${version}
+	-git push -d origin ${version}
 	git tag ${version}
 	git push origin ${version}
 
