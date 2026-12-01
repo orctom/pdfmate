@@ -2690,9 +2690,9 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
     egui::Window::new("证书信息")
         .open(&mut open)
         .collapsible(false)
-        .resizable(true)
+        .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .default_width(520.0)
+        .default_width(480.0)
         .show(ctx, |ui| {
             egui::Grid::new("stamp_info_grid")
                 .num_columns(2)
@@ -2709,24 +2709,17 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
                                 display_meta_value(&stamp.cert_valid_to)
                             )
                         };
+                    let signer = if !stamp.cert_subject.is_empty() {
+                        stamp.cert_subject.clone()
+                    } else {
+                        display_meta_value(&stamp.signer)
+                    };
                     let rows: Vec<(&str, String)> = vec![
-                        (
-                            "状态",
-                            if stamp.is_signed {
-                                "已签名".to_string()
-                            } else {
-                                "签名/印章".to_string()
-                            },
-                        ),
-                        ("被授予机构", display_meta_value(&stamp.cert_subject)),
+                        ("签名者", signer),
                         ("颁发机构", display_meta_value(&stamp.cert_issuer)),
                         ("有效期", validity_period),
                         ("有效性", display_meta_value(&stamp.validity)),
-                        ("签名者", display_meta_value(&stamp.signer)),
                         ("签名时间", display_meta_value(&stamp.date)),
-                        ("原因", display_meta_value(&stamp.reason)),
-                        ("位置", display_meta_value(&stamp.location)),
-                        ("字段", display_meta_value(&stamp.field_name)),
                     ];
                     for (label, value) in rows {
                         ui.label(label);
@@ -2756,42 +2749,209 @@ fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
         view.stamp_detail_open = false;
         return;
     };
-    let cert_count = stamp
-        .cert_detail
-        .lines()
-        .filter(|l| l.trim_start().starts_with("Certificate:"))
-        .count();
     let mut open = true;
+    let cert_blocks = split_cert_blocks(&stamp.cert_detail);
+    let cert_count = cert_blocks
+        .len()
+        .max(if stamp.cert_detail.contains("Certificate:") {
+            1
+        } else {
+            0
+        });
     egui::Window::new("证书详情")
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
-        .default_width(720.0)
-        .default_height(520.0)
+        .default_width(760.0)
+        .default_height(560.0)
         .anchor(egui::Align2::CENTER_CENTER, [30.0, 30.0])
         .show(ctx, |ui| {
-            ui.label(format!("证书数量（含 CA）: {cert_count}"));
-            ui.label(format!("有效性: {}", display_meta_value(&stamp.validity)));
-            ui.separator();
-            egui::ScrollArea::both()
+            egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let mut text = if stamp.cert_detail.trim().is_empty() {
-                        "未能解析证书详情（可能缺少 openssl 或签名内容为空）".to_string()
-                    } else {
-                        stamp.cert_detail.clone()
-                    };
-                    ui.add(
-                        egui::TextEdit::multiline(&mut text)
-                            .font(egui::TextStyle::Monospace)
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(24),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("证书数量（含 CA）: {cert_count}"))
+                                .strong(),
+                        );
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "有效性: {}",
+                                display_meta_value(&stamp.validity)
+                            ))
+                            .strong(),
+                        );
+                    });
+                    ui.add_space(8.0);
+
+                    if cert_blocks.is_empty() {
+                        ui.label("未能解析证书详情（可能缺少 openssl 或签名内容为空）。");
+                        return;
+                    }
+
+                    for (i, block) in cert_blocks.iter().enumerate() {
+                        let title = if i == 0 {
+                            "签名证书".to_string()
+                        } else {
+                            format!("CA 证书 {i}")
+                        };
+                        egui::CollapsingHeader::new(egui::RichText::new(title).strong())
+                            .default_open(i == 0)
+                            .show(ui, |ui| {
+                                render_cert_fields(ui, block);
+                            });
+                        ui.add_space(6.0);
+                    }
+
+                    egui::CollapsingHeader::new("原始详情")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            let mut text = stamp.cert_detail.clone();
+                            ui.add(
+                                egui::TextEdit::multiline(&mut text)
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_width(f32::INFINITY)
+                                    .desired_rows(16),
+                            );
+                        });
                 });
         });
     if !open {
         view.stamp_detail_open = false;
     }
+}
+
+fn split_cert_blocks(text: &str) -> Vec<String> {
+    let mut blocks: Vec<String> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with("Certificate:") && !current.is_empty() {
+            blocks.push(current.join("\n"));
+            current.clear();
+        }
+        if line.trim_start().starts_with("Certificate:") || !current.is_empty() {
+            // include from first Certificate: onward in a block
+        }
+        if line.trim_start().starts_with("Certificate:") {
+            if !current.is_empty() {
+                blocks.push(current.join("\n"));
+                current.clear();
+            }
+            current.push(line.to_string());
+        } else if !current.is_empty() {
+            current.push(line.to_string());
+        }
+    }
+    if !current.is_empty() {
+        blocks.push(current.join("\n"));
+    }
+    if blocks.is_empty() && !text.trim().is_empty() {
+        // fallback: treat whole text as one block
+        blocks.push(text.to_string());
+    }
+    blocks
+}
+
+fn render_cert_fields(ui: &mut egui::Ui, block: &str) {
+    let subject = cert_field(block, "Subject:");
+    let issuer = cert_field(block, "Issuer:");
+    let serial = cert_field(block, "Serial Number:");
+    let not_before = cert_field(block, "Not Before:");
+    let not_after = cert_field(block, "Not After :").or_else(|| cert_field(block, "Not After:"));
+    let sig_alg = cert_inline_field(block, "Signature Algorithm:");
+
+    egui::Grid::new(format!("cert_grid_{}", &block[..block.len().min(24)]))
+        .num_columns(2)
+        .spacing([12.0, 6.0])
+        .striped(true)
+        .show(ui, |ui| {
+            let rows: Vec<(&str, String)> = vec![
+                (
+                    "签名者/主体",
+                    display_dn_pretty(subject.as_deref().unwrap_or("")),
+                ),
+                (
+                    "颁发机构",
+                    display_dn_pretty(issuer.as_deref().unwrap_or("")),
+                ),
+                ("序列号", serial.unwrap_or_else(|| "-".to_string())),
+                ("生效时间", not_before.unwrap_or_else(|| "-".to_string())),
+                ("到期时间", not_after.unwrap_or_else(|| "-".to_string())),
+                ("签名算法", sig_alg.unwrap_or_else(|| "-".to_string())),
+            ];
+            for (k, v) in rows {
+                ui.label(egui::RichText::new(k).strong());
+                ui.add(egui::Label::new(v).wrap(true));
+                ui.end_row();
+            }
+        });
+}
+
+fn cert_field(block: &str, key: &str) -> Option<String> {
+    for line in block.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix(key) {
+            let v = rest.trim();
+            if !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn cert_inline_field(block: &str, key: &str) -> Option<String> {
+    // take the last occurrence (cert-level signature alg is usually later)
+    let mut found = None;
+    for line in block.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix(key) {
+            let v = rest.trim();
+            if !v.is_empty() {
+                found = Some(v.to_string());
+            }
+        }
+    }
+    found
+}
+
+fn display_dn_pretty(dn: &str) -> String {
+    let dn = dn.trim();
+    if dn.is_empty() {
+        return "-".to_string();
+    }
+    let parts = split_dn_parts_ui(dn);
+    if parts.is_empty() {
+        return dn.to_string();
+    }
+    parts
+        .into_iter()
+        .map(|(k, v)| {
+            let label = match k.to_ascii_uppercase().as_str() {
+                "CN" => "CN",
+                "O" => "O",
+                "OU" => "OU",
+                "C" => "C",
+                "ST" => "ST",
+                "L" => "L",
+                _ => k.as_str(),
+            };
+            format!("{label}={v}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn split_dn_parts_ui(dn: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for part in dn.split(',') {
+        let part = part.trim();
+        if let Some((k, v)) = part.split_once('=') {
+            out.push((k.trim().to_string(), v.trim().to_string()));
+        }
+    }
+    out
 }
 
 fn display_meta_value(value: &str) -> String {
@@ -3545,14 +3705,14 @@ fn render_doc_content(
                     };
                     let rect = map_search_rect_to_screen(sr, bounds, page_rect, zoom);
                     let fill = if dark_pages {
-                        Color32::from_rgba_unmultiplied(80, 120, 180, 18)
+                        Color32::from_rgba_unmultiplied(80, 120, 180, 8)
                     } else {
-                        Color32::from_rgba_unmultiplied(180, 210, 255, 22)
+                        Color32::from_rgba_unmultiplied(180, 210, 255, 10)
                     };
                     let stroke = if dark_pages {
-                        Color32::from_rgba_unmultiplied(120, 160, 220, 55)
+                        Color32::from_rgba_unmultiplied(120, 160, 220, 35)
                     } else {
-                        Color32::from_rgba_unmultiplied(120, 160, 220, 70)
+                        Color32::from_rgba_unmultiplied(120, 160, 220, 45)
                     };
                     ui.painter().rect_filled(rect, 2.0, fill);
                     ui.painter()

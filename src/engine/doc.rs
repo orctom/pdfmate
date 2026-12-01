@@ -393,7 +393,7 @@ unsafe fn extract_page_stamps_sys(
             let is_signed = is_widget && pdf_widget_is_signed(ctx, annot) != 0;
             let is_sig_widget =
                 is_widget && widget_type == pdf_widget_type_PDF_WIDGET_TYPE_SIGNATURE;
-            log::info!(
+            log::debug!(
                 "annot subtype={subtype} widget={is_widget} stamp={is_stamp} widget_type={widget_type} signed={is_signed}"
             );
             if is_sig_widget || is_signed || is_stamp {
@@ -451,7 +451,7 @@ unsafe fn extract_page_stamps_sys(
             let is_signed = is_widget && pdf_widget_is_signed(ctx, widget) != 0;
             let is_sig_widget =
                 is_widget && widget_type == pdf_widget_type_PDF_WIDGET_TYPE_SIGNATURE;
-            log::info!(
+            log::debug!(
                 "widget subtype={subtype} widget={is_widget} stamp={is_stamp} widget_type={widget_type} signed={is_signed}"
             );
             if is_sig_widget || is_signed || is_stamp {
@@ -494,7 +494,7 @@ unsafe fn extract_page_stamps_sys(
         widget = pdf_next_widget(ctx, widget);
     }
 
-    log::info!("stamps found: {}", out.len());
+    log::debug!("stamps found: {}", out.len());
     out
 }
 
@@ -589,16 +589,18 @@ fn parse_cert_bytes(bytes: &[u8]) -> (String, String, String, String, String, St
     let Ok(out) = out else {
         return default_cert_details();
     };
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let text = decode_openssl_escapes(&String::from_utf8_lossy(&out.stdout));
     if text.trim().is_empty() {
         return default_cert_details();
     }
-    let subject = extract_openssl_field(&text, "Subject:");
-    let issuer = extract_openssl_field(&text, "Issuer:");
+    let subject_raw = extract_openssl_field(&text, "Subject:");
+    let issuer_raw = extract_openssl_field(&text, "Issuer:");
     let valid_from = extract_openssl_field(&text, "Not Before:");
     let valid_to = extract_openssl_field(&text, "Not After :")
         .if_empty_then(|| extract_openssl_field(&text, "Not After:"));
     let validity = compute_validity(&valid_from, &valid_to);
+    let subject = summarize_dn(&subject_raw);
+    let issuer = summarize_dn(&issuer_raw);
     (subject, issuer, valid_from, valid_to, validity, text)
 }
 
@@ -606,10 +608,95 @@ fn extract_openssl_field(text: &str, key: &str) -> String {
     for line in text.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix(key) {
-            return rest.trim().to_string();
+            return decode_openssl_escapes(rest.trim());
         }
     }
     String::new()
+}
+
+fn decode_openssl_escapes(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 3 < bytes.len() && bytes[i + 1] == b'x' {
+            let h1 = bytes[i + 2] as char;
+            let h2 = bytes[i + 3] as char;
+            if let (Some(a), Some(b)) = (h1.to_digit(16), h2.to_digit(16)) {
+                out.push((a * 16 + b) as u8);
+                i += 4;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn summarize_dn(dn: &str) -> String {
+    let dn = dn.trim();
+    if dn.is_empty() {
+        return String::new();
+    }
+    let parts = split_dn_parts(dn);
+    let cn = parts
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("CN"))
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("");
+    let o = parts
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("O"))
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("");
+    let cn_name = extract_cn_name(cn);
+    if !cn_name.is_empty() {
+        return cn_name;
+    }
+    if !o.is_empty() {
+        return o.to_string();
+    }
+    dn.to_string()
+}
+
+fn split_dn_parts(dn: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for part in dn.split(',') {
+        let part = part.trim();
+        if let Some((k, v)) = part.split_once('=') {
+            out.push((k.trim().to_string(), v.trim().to_string()));
+        }
+    }
+    out
+}
+
+fn extract_cn_name(cn: &str) -> String {
+    let cn = cn.trim();
+    if cn.is_empty() {
+        return String::new();
+    }
+    // Chinese seal CN often: PREFIX@公司名@USCC@序号
+    if cn.contains('@') {
+        let segs: Vec<&str> = cn.split('@').filter(|s| !s.trim().is_empty()).collect();
+        // Prefer segment containing CJK chars
+        if let Some(s) = segs.iter().find(|s| s.chars().any(is_cjk)) {
+            return s.trim().to_string();
+        }
+        // Otherwise pick the longest segment that isn't obviously a code
+        if let Some(s) = segs.iter().max_by_key(|s| s.len()) {
+            return s.trim().to_string();
+        }
+    }
+    cn.to_string()
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c,
+        '\u{4E00}'..='\u{9FFF}'
+        | '\u{3400}'..='\u{4DBF}'
+        | '\u{F900}'..='\u{FAFF}'
+    )
 }
 
 trait IfEmpty {
