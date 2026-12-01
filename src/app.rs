@@ -3636,7 +3636,11 @@ fn render_doc_content(
                     ui.ctx().set_cursor_icon(desired);
                 }
 
-                if primary_pressed || double_clicked || triple_clicked {
+                // Only treat presses inside the visible document area. The
+                // geometric page rect extends behind the status bar, so a
+                // global press over the status bar must not hit stamps/links.
+                let pointer_in_view = ui.clip_rect().contains(pos);
+                if pointer_in_view && (primary_pressed || double_clicked || triple_clicked) {
                     request_page_text_if_needed(view, page_index);
                     if let Some(stamp_index) =
                         stamp_hit.filter(|_| primary_pressed && !double_clicked && !triple_clicked)
