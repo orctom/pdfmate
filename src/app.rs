@@ -3884,6 +3884,11 @@ fn render_doc_content(
         }
 
         // Draw visible pages
+        let max_tex_uploads = if scrolling_fast {
+            0
+        } else {
+            MAX_TEXTURE_UPLOADS_PER_FRAME
+        };
         let mut tex_uploads = 0usize;
         for page_index in range {
             let key = RenderKey {
@@ -3911,7 +3916,7 @@ fn render_doc_content(
             };
             if let Some(k) = draw_key {
                 let needs_upload = view.cache.get(&k).is_some_and(|c| c.texture.is_none());
-                if needs_upload && tex_uploads >= MAX_TEXTURE_UPLOADS_PER_FRAME {
+                if needs_upload && tex_uploads >= max_tex_uploads {
                     // Prefer an already-uploaded fallback to avoid a frame spike.
                     draw_key = view
                         .cache
@@ -3924,7 +3929,7 @@ fn render_doc_content(
 
             if let Some(k) = draw_key {
                 let needs_upload = view.cache.get(&k).is_some_and(|c| c.texture.is_none());
-                if needs_upload && tex_uploads < MAX_TEXTURE_UPLOADS_PER_FRAME {
+                if needs_upload && tex_uploads < max_tex_uploads {
                     if let Some(cached) = view.cache.get_mut(&k) {
                         if cached.texture.is_none() {
                             let rgba = if dark_pages {
