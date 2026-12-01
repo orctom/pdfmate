@@ -3270,14 +3270,17 @@ fn render_doc_content(
                     .selection
                     .as_ref()
                     .is_some_and(|s| s.selecting && primary_down);
-                if stamp_hit.is_some() {
-                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+                let desired = if stamp_hit.is_some() {
+                    egui::CursorIcon::PointingHand
                 } else if link_hit.is_some() {
-                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Default);
+                    egui::CursorIcon::Default
                 } else if text_hit || dragging_selection {
-                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Text);
+                    egui::CursorIcon::Text
                 } else {
-                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Default);
+                    egui::CursorIcon::Default
+                };
+                if response.hovered() {
+                    ui.ctx().set_cursor_icon(desired);
                 }
 
                 if primary_pressed || double_clicked || triple_clicked {
@@ -3394,7 +3397,7 @@ fn render_doc_content(
         }
 
         if primary_down && view.selection.as_ref().is_some_and(|s| s.selecting) {
-            ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Text);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
         if primary_released {
             if let Some(pending) = view.pending_link.take() {
