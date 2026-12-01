@@ -3398,15 +3398,31 @@ fn render_doc(
     if let Some(anchor) = anchor {
         let viewport = ui.clip_rect();
         let ratio = view.zoom / anchor.old_zoom;
+        let h_id = ui.make_persistent_id(egui::Id::new(("doc_scroll_h", tab_id)));
+        let mut h_state = egui::scroll_area::State::load(ui.ctx(), h_id).unwrap_or_default();
         if anchor.anchor == ZoomAnchorMode::Pointer {
             let cursor_x = anchor.pointer_pos.x - viewport.left();
             if (0.0..=viewport.width()).contains(&cursor_x) {
-                let h_id = ui.make_persistent_id(egui::Id::new(("doc_scroll_h", tab_id)));
-                let mut h_state =
-                    egui::scroll_area::State::load(ui.ctx(), h_id).unwrap_or_default();
                 h_state.offset.x = anchored_scroll_y(h_state.offset.x, cursor_x, ratio).max(0.0);
                 h_state.store(ui.ctx(), h_id);
             }
+        } else {
+            // Center mode: horizontally anchor at the current page's mid
+            // line, so a wide page keeps its own middle column stable while
+            // zooming via the status bar buttons. When pages fit, the clamp
+            // below resets this to 0.
+            let (upw, uph) = view
+                .page_sizes_pt
+                .get(view.current_page)
+                .copied()
+                .unwrap_or((595.0, 842.0));
+            let (ew_pt, _eh_pt) = effective_page_dim(upw, uph, view.rotation_degrees);
+            let w_old = ew_pt * anchor.old_zoom;
+            let content_w_old = viewport.width().max(w_old);
+            let page_center_old = ((content_w_old - w_old) / 2.0).max(0.0) + w_old / 2.0;
+            let cursor_x = page_center_old - h_state.offset.x;
+            h_state.offset.x = anchored_scroll_y(h_state.offset.x, cursor_x, ratio).max(0.0);
+            h_state.store(ui.ctx(), h_id);
         }
     }
 
