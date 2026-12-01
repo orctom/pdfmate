@@ -606,6 +606,7 @@ pub struct PdfMateApp {
     print_result_rx: Option<crossbeam_channel::Receiver<Result<(), crate::print::PrintError>>>,
     last_dark_pages_effective: Option<bool>,
     last_eye_care_effective: Option<bool>,
+    last_repaint_cause_log: Option<Instant>,
     #[cfg(target_os = "macos")]
     native_menu: Option<crate::ui::macos_menu::NativeMenu>,
     initial_viewport_set: bool,
@@ -653,6 +654,7 @@ impl PdfMateApp {
             print_result_rx: None,
             last_dark_pages_effective: None,
             last_eye_care_effective: None,
+            last_repaint_cause_log: None,
             #[cfg(target_os = "macos")]
             native_menu,
             initial_viewport_set: false,
@@ -2845,6 +2847,18 @@ impl eframe::App for PdfMateApp {
         } else {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
+
+        // Diagnostic: what is driving the repaints? (throttled to 1/s)
+        let causes = ctx.repaint_causes();
+        if !causes.is_empty()
+            && self
+                .last_repaint_cause_log
+                .map(|t| t.elapsed() >= Duration::from_secs(1))
+                .unwrap_or(true)
+        {
+            log::debug!("repaint causes: {:?}", causes);
+            self.last_repaint_cause_log = Some(Instant::now());
+        }
     }
 }
 
@@ -3088,11 +3102,11 @@ fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
     raise(ctx, "证书详情");
 
     // Diagnostic: what layer is actually on top over the info window title?
+    // Only logged when the answer changes, so idle frames stay quiet.
     let info_rect = ctx.memory(|m| m.area_rect(egui::Id::new("证书信息")));
     if let Some(r) = info_rect {
         let probe = egui::pos2(r.left() + 20.0, r.top() + 8.0);
-        let top = ctx.layer_id_at(probe);
-        let name = top.map(|l| {
+        let name = ctx.layer_id_at(probe).map(|l| {
             if l.id == egui::Id::new("证书信息") {
                 "证书信息"
             } else if l.id == egui::Id::new("证书详情") {
@@ -3103,11 +3117,17 @@ fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
                 "other"
             }
         });
-        log::debug!(
+        let log_id = egui::Id::new("last_modal_z_log");
+        let prev: Option<String> = ctx.data_mut(|d| d.get_temp(log_id).map(|s: String| s));
+        let msg = format!(
             "modal z: info_rect={:?} top_at_info_title={}",
             r,
             name.unwrap_or("none")
         );
+        if prev.as_deref() != Some(msg.as_str()) {
+            log::debug!("{}", msg);
+            ctx.data_mut(|d| d.insert_temp(log_id, msg));
+        }
     }
 }
 
@@ -3178,11 +3198,15 @@ fn render_selectable_text_view(ui: &mut egui::Ui, text: &str, id_src: &str, view
         Color32::from_rgba_premultiplied(67, 81, 102, 102)
     };
     if sel_anchor != sel_focus {
-        log::debug!(
-            "cert selection highlight: dark_mode={} color={:?}",
-            dark_mode,
-            highlight
-        );
+        let prev: Option<String> = ui.data_mut(|d| {
+            d.get_temp(egui::Id::new("last_cert_hl_log"))
+                .map(|s: String| s)
+        });
+        let msg = format!("dark_mode={} color={:?}", dark_mode, highlight);
+        if prev.as_deref() != Some(msg.as_str()) {
+            log::debug!("cert selection highlight: {}", msg);
+            ui.data_mut(|d| d.insert_temp(egui::Id::new("last_cert_hl_log"), msg));
+        }
     }
     ui.painter().galley(rect.min, galley.clone(), text_color);
     if sel_anchor != sel_focus {
