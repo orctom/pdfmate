@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{
-    self, Color32, ColorImage, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2,
+    self, Color32, ColorImage, LayerId, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions,
+    Vec2,
 };
 
 use crate::cache::bitmap_lru::BitmapLruCache;
@@ -2942,7 +2943,11 @@ fn render_properties_modal(ctx: &egui::Context, view: &mut DocView) {
 /// Full-screen translucent shield behind a modal window: dims the app and
 /// blocks all interactions with content behind (clicks outside the modal
 /// are absorbed and do not close it).
-fn show_modal_shield(ctx: &egui::Context, id: &str) {
+///
+/// egui raises an Area to the top when it is interacted with, so after
+/// showing the shield we force the modal window's layer back on top to
+/// keep the window interactive (clickable, closable, draggable).
+fn show_modal_shield(ctx: &egui::Context, id: &str, window_title: &str) {
     let screen = ctx.screen_rect();
     egui::Area::new(egui::Id::new(id))
         .order(egui::Order::Middle)
@@ -2953,13 +2958,19 @@ fn show_modal_shield(ctx: &egui::Context, id: &str) {
             ui.painter()
                 .rect_filled(screen, 0.0, Color32::from_black_alpha(96));
         });
+    ctx.memory_mut(|m| {
+        m.areas_mut().move_to_top(LayerId::new(
+            egui::Order::Middle,
+            egui::Id::new(window_title),
+        ));
+    });
 }
 
 fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
     let Some(stamp) = view.open_stamp.clone() else {
         return;
     };
-    show_modal_shield(ctx, "stamp_modal_shield");
+    show_modal_shield(ctx, "stamp_modal_shield", "证书信息");
     let mut open = true;
     let mut open_detail = false;
     let screen = ctx.screen_rect();
@@ -3027,7 +3038,7 @@ fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
         view.stamp_detail_open = false;
         return;
     };
-    show_modal_shield(ctx, "cert_detail_shield");
+    show_modal_shield(ctx, "cert_detail_shield", "证书详情");
     let mut open = true;
     let screen = ctx.screen_rect();
     egui::Window::new("证书详情")
