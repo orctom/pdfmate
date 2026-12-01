@@ -6,46 +6,58 @@ pub fn visible_page_range(
     prefetch: usize,
 ) -> Option<std::ops::RangeInclusive<usize>> {
     assert_eq!(page_tops.len(), page_heights.len());
-    if page_tops.is_empty() {
+    let n = page_tops.len();
+    if n == 0 {
         return None;
     }
 
     let scroll_bottom = scroll_y + viewport_h;
-    let mut first = None;
-    let mut last = None;
-
-    for i in 0..page_tops.len() {
-        let top = page_tops[i];
-        let bottom = top + page_heights[i];
-        let overlaps = bottom > scroll_y && top < scroll_bottom;
-        if overlaps {
-            if first.is_none() {
-                first = Some(i);
-            }
-            last = Some(i);
+    // Find first page whose bottom > scroll_y
+    let mut lo = 0usize;
+    let mut hi = n;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if page_tops[mid] + page_heights[mid] <= scroll_y {
+            lo = mid + 1;
+        } else {
+            hi = mid;
         }
     }
+    let first = lo;
 
-    let (first, last) = match (first, last) {
-        (Some(f), Some(l)) => (f, l),
-        _ => {
-            let mut nearest = 0usize;
-            let mut best_dist = f32::INFINITY;
-            let center = scroll_y + viewport_h / 2.0;
-            for i in 0..page_tops.len() {
-                let mid = page_tops[i] + page_heights[i] / 2.0;
-                let dist = (mid - center).abs();
-                if dist < best_dist {
-                    best_dist = dist;
-                    nearest = i;
-                }
-            }
-            (nearest, nearest)
+    // Find last page whose top < scroll_bottom
+    let mut lo2 = 0usize;
+    let mut hi2 = n;
+    while lo2 < hi2 {
+        let mid = (lo2 + hi2) / 2;
+        if page_tops[mid] < scroll_bottom {
+            lo2 = mid + 1;
+        } else {
+            hi2 = mid;
         }
+    }
+    let last = lo2.saturating_sub(1);
+
+    let (first, last) = if first < n && last < n && first <= last {
+        (first, last)
+    } else {
+        // No overlap: pick nearest to center
+        let center = scroll_y + viewport_h / 2.0;
+        let mut nearest = 0usize;
+        let mut best_dist = f32::INFINITY;
+        for i in 0..n {
+            let mid = page_tops[i] + page_heights[i] / 2.0;
+            let dist = (mid - center).abs();
+            if dist < best_dist {
+                best_dist = dist;
+                nearest = i;
+            }
+        }
+        (nearest, nearest)
     };
 
     let start = first.saturating_sub(prefetch);
-    let end = (last + prefetch).min(page_tops.len() - 1);
+    let end = (last + prefetch).min(n - 1);
     Some(start..=end)
 }
 

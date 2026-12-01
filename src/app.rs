@@ -531,6 +531,7 @@ struct DocView {
     properties_loading: bool,
     properties_open: bool,
     page_input: String,
+    layout_cache: Option<(f32, Vec<f32>, Vec<f32>, f32)>,
 }
 
 fn install_cjk_fonts(ctx: &egui::Context) {
@@ -879,6 +880,7 @@ impl PdfMateApp {
                                         properties_loading: false,
                                         properties_open: false,
                                         page_input: "1".to_string(),
+                                        layout_cache: None,
                                     };
                                     let path_key = normalize_path_key(&view.path);
                                     self.app_state
@@ -2576,7 +2578,19 @@ impl eframe::App for PdfMateApp {
             }
         }
 
-        ctx.request_repaint_after(Duration::from_millis(16));
+        let busy = self.active_doc_mut().is_some_and(|view| {
+            !view.inflight.is_empty()
+                || !view.text_inflight.is_empty()
+                || !view.link_inflight.is_empty()
+                || !view.stamp_inflight.is_empty()
+                || view.pending_zoom.is_some()
+                || matches!(view.search_status, SearchStatus::Running)
+        });
+        if busy {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
     }
 }
 
@@ -3190,10 +3204,19 @@ fn render_doc_content(
     {
         let zoom = view.zoom;
         let page_gap = PAGE_GAP_PT * zoom;
-        let page_heights_screen: Vec<f32> =
-            view.page_sizes_pt.iter().map(|(_, h)| h * zoom).collect();
-        let tops = page_y_offsets(&page_heights_screen, page_gap);
-        let total_h = total_height(&page_heights_screen, page_gap);
+        let (page_heights_screen, tops, total_h) = if let Some((_z, h, t, th)) = view
+            .layout_cache
+            .as_ref()
+            .filter(|(z, _, _, _)| (*z - zoom).abs() < 0.0001)
+        {
+            (h.clone(), t.clone(), *th)
+        } else {
+            let h: Vec<f32> = view.page_sizes_pt.iter().map(|(_, ph)| ph * zoom).collect();
+            let t = page_y_offsets(&h, page_gap);
+            let th = total_height(&h, page_gap);
+            view.layout_cache = Some((zoom, h.clone(), t.clone(), th));
+            (h, t, th)
+        };
 
         // Grow the content beyond the viewport only when pages actually
         // overflow, so nothing scrolls horizontally when pages fit. When
@@ -3226,17 +3249,31 @@ fn render_doc_content(
         let triple_clicked = response.triple_clicked();
 
         if let Some(pos) = pointer_pos {
-            // Find page under pointer
+            // Find page under pointer (binary search by y)
             let mut hit_page: Option<(usize, Rect)> = None;
-            for page_index in 0..view.page_count.min(tops.len()) {
-                let h = page_heights_screen[page_index];
-                let w = view.page_sizes_pt[page_index].0 * zoom;
-                let x = rect.left() + ((rect.width() - w) / 2.0).max(0.0);
-                let y = rect.top() + tops[page_index];
-                let page_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
-                if page_rect.contains(pos) {
-                    hit_page = Some((page_index, page_rect));
-                    break;
+            let local_y = pos.y - rect.top();
+            if local_y >= 0.0 {
+                let n = view.page_count.min(tops.len());
+                let mut lo = 0usize;
+                let mut hi = n;
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    if tops[mid] <= local_y {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let idx = lo.saturating_sub(1);
+                if idx < n {
+                    let h = page_heights_screen[idx];
+                    let w = view.page_sizes_pt[idx].0 * zoom;
+                    let x = rect.left() + ((rect.width() - w) / 2.0).max(0.0);
+                    let y = rect.top() + tops[idx];
+                    let page_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+                    if page_rect.contains(pos) {
+                        hit_page = Some((idx, page_rect));
+                    }
                 }
             }
 
