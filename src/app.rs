@@ -2727,6 +2727,11 @@ impl eframe::App for PdfMateApp {
         }
 
         let eye_care = effective_eye_care(self.app_state.theme);
+        // While any modal dialog is open the user is not interacting with the
+        // document: pause idle pre-rendering and relax the repaint cadence.
+        let modal_open = self
+            .active_doc_mut()
+            .is_some_and(|v| v.properties_open || v.open_stamp.is_some() || v.stamp_detail_open);
         if self.last_eye_care_effective != Some(eye_care) {
             if let Some(view) = self.active_doc_mut() {
                 for (_, cached) in view.cache.iter_mut() {
@@ -2798,8 +2803,14 @@ impl eframe::App for PdfMateApp {
                         });
                     }
                     TabState::Ready(view) => {
-                        doc_fatal =
-                            render_doc(ui, view, dark_pages, eye_care, active_id.unwrap_or(0));
+                        doc_fatal = render_doc(
+                            ui,
+                            view,
+                            dark_pages,
+                            eye_care,
+                            active_id.unwrap_or(0),
+                            modal_open,
+                        );
                         if let Some(msg) = view.status_notice.take() {
                             self.status_message = Some(msg);
                         }
@@ -2843,7 +2854,12 @@ impl eframe::App for PdfMateApp {
                 || matches!(view.search_status, SearchStatus::Running)
         });
         if busy {
-            ctx.request_repaint_after(Duration::from_millis(16));
+            // A modal is open: background page renders don't need 16ms repaints.
+            if modal_open {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
         } else {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
@@ -3609,6 +3625,7 @@ fn render_doc(
     dark_pages: bool,
     eye_care: bool,
     tab_id: u64,
+    allow_idle_prerender: bool,
 ) -> Option<String> {
     let anchor = view.zoom_anchor.take();
     // The horizontal area is created directly on `ui`, so its state id is
@@ -3690,7 +3707,8 @@ fn render_doc(
                 .animated(false)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    fatal = render_doc_content(ui, view, dark_pages, eye_care);
+                    fatal =
+                        render_doc_content(ui, view, dark_pages, eye_care, allow_idle_prerender);
                 });
         });
     // Clamp horizontal scroll so the page edges stay within the viewport.
@@ -3717,6 +3735,7 @@ fn render_doc_content(
     view: &mut DocView,
     dark_pages: bool,
     eye_care: bool,
+    allow_idle_prerender: bool,
 ) -> Option<String> {
     let mut fatal: Option<String> = None;
     {
@@ -4211,6 +4230,7 @@ fn render_doc_content(
         // scrolling finds them cached. Foreground dispatch above has priority;
         // zoom changes bump request_id so queued stale pre-renders are skipped.
         let foreground_ready = !interacting
+            && allow_idle_prerender
             && fatal.is_none()
             && range.clone().all(|p| {
                 let k = RenderKey {
