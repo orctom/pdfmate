@@ -381,6 +381,7 @@ unsafe fn extract_page_stamps_sys(
         let subtype = pdf_annot_type(ctx, annot);
         let is_widget = subtype == pdf_annot_type_PDF_ANNOT_WIDGET;
         let is_stamp = subtype == pdf_annot_type_PDF_ANNOT_STAMP;
+        log::info!("annot subtype={subtype} widget={is_widget} stamp={is_stamp}");
         if is_widget || is_stamp {
             let widget_type = if is_widget {
                 pdf_widget_type(ctx, annot)
@@ -390,6 +391,7 @@ unsafe fn extract_page_stamps_sys(
             let is_signed = is_widget && pdf_widget_is_signed(ctx, annot) != 0;
             let is_sig_widget =
                 is_widget && widget_type == pdf_widget_type_PDF_WIDGET_TYPE_SIGNATURE;
+            log::info!("  widget_type={widget_type} signed={is_signed} sig_widget={is_sig_widget}");
             if is_sig_widget || is_signed || is_stamp {
                 let rect = pdf_bound_annot(ctx, annot);
                 let bounds_pt = (
@@ -398,6 +400,7 @@ unsafe fn extract_page_stamps_sys(
                     rect.x0.max(rect.x1),
                     rect.y0.max(rect.y1),
                 );
+                log::info!("  bounds={bounds_pt:?}");
                 if bounds_pt.2 > bounds_pt.0 && bounds_pt.3 > bounds_pt.1 {
                     let field_name = cstr_to_string(pdf_annot_field_label(ctx, annot));
                     let (signer, reason, location, date) = signature_info_from_annot(ctx, annot);
@@ -415,6 +418,7 @@ unsafe fn extract_page_stamps_sys(
         }
         annot = pdf_next_annot(ctx, annot);
     }
+    log::info!("stamps found: {}", out.len());
     out
 }
 
