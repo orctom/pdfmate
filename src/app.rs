@@ -524,6 +524,7 @@ struct DocView {
     stamp_inflight: HashSet<usize>,
     stamp_request_id: u64,
     open_stamp: Option<crate::task::protocol::StampAnnotation>,
+    stamp_detail_open: bool,
     status_notice: Option<String>,
     properties: Option<crate::task::protocol::DocumentProperties>,
     properties_request_id: u64,
@@ -871,6 +872,7 @@ impl PdfMateApp {
                                         stamp_inflight: HashSet::new(),
                                         stamp_request_id: 0,
                                         open_stamp: None,
+                                        stamp_detail_open: false,
                                         status_notice: None,
                                         properties: None,
                                         properties_request_id: 0,
@@ -2570,6 +2572,7 @@ impl eframe::App for PdfMateApp {
         if let Some(view) = self.active_doc_mut() {
             render_properties_modal(ctx, view);
             render_stamp_modal(ctx, view);
+            render_stamp_cert_detail(ctx, view);
         }
 
         if let Some(message) = doc_fatal {
@@ -2683,18 +2686,29 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
         return;
     };
     let mut open = true;
+    let mut open_detail = false;
     egui::Window::new("证书信息")
         .open(&mut open)
         .collapsible(false)
-        .resizable(false)
+        .resizable(true)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .default_width(420.0)
+        .default_width(520.0)
         .show(ctx, |ui| {
             egui::Grid::new("stamp_info_grid")
                 .num_columns(2)
                 .spacing([12.0, 8.0])
                 .striped(true)
                 .show(ui, |ui| {
+                    let validity_period =
+                        if stamp.cert_valid_from.is_empty() && stamp.cert_valid_to.is_empty() {
+                            "-".to_string()
+                        } else {
+                            format!(
+                                "{}  ~  {}",
+                                display_meta_value(&stamp.cert_valid_from),
+                                display_meta_value(&stamp.cert_valid_to)
+                            )
+                        };
                     let rows: Vec<(&str, String)> = vec![
                         (
                             "状态",
@@ -2704,8 +2718,12 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
                                 "签名/印章".to_string()
                             },
                         ),
+                        ("被授予机构", display_meta_value(&stamp.cert_subject)),
+                        ("颁发机构", display_meta_value(&stamp.cert_issuer)),
+                        ("有效期", validity_period),
+                        ("有效性", display_meta_value(&stamp.validity)),
                         ("签名者", display_meta_value(&stamp.signer)),
-                        ("日期", display_meta_value(&stamp.date)),
+                        ("签名时间", display_meta_value(&stamp.date)),
                         ("原因", display_meta_value(&stamp.reason)),
                         ("位置", display_meta_value(&stamp.location)),
                         ("字段", display_meta_value(&stamp.field_name)),
@@ -2716,9 +2734,63 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
                         ui.end_row();
                     }
                 });
+            ui.add_space(8.0);
+            if ui.button("查看证书").clicked() {
+                open_detail = true;
+            }
         });
+    if open_detail {
+        view.stamp_detail_open = true;
+    }
     if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         view.open_stamp = None;
+        view.stamp_detail_open = false;
+    }
+}
+
+fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
+    if !view.stamp_detail_open {
+        return;
+    }
+    let Some(stamp) = view.open_stamp.clone() else {
+        view.stamp_detail_open = false;
+        return;
+    };
+    let cert_count = stamp
+        .cert_detail
+        .lines()
+        .filter(|l| l.trim_start().starts_with("Certificate:"))
+        .count();
+    let mut open = true;
+    egui::Window::new("证书详情")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_width(720.0)
+        .default_height(520.0)
+        .anchor(egui::Align2::CENTER_CENTER, [30.0, 30.0])
+        .show(ctx, |ui| {
+            ui.label(format!("证书数量（含 CA）: {cert_count}"));
+            ui.label(format!("有效性: {}", display_meta_value(&stamp.validity)));
+            ui.separator();
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let mut text = if stamp.cert_detail.trim().is_empty() {
+                        "未能解析证书详情（可能缺少 openssl 或签名内容为空）".to_string()
+                    } else {
+                        stamp.cert_detail.clone()
+                    };
+                    ui.add(
+                        egui::TextEdit::multiline(&mut text)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(24),
+                    );
+                });
+        });
+    if !open {
+        view.stamp_detail_open = false;
     }
 }
 
@@ -3104,6 +3176,7 @@ fn render_doc_content(
                             .stamp_cache
                             .get(&page_index)
                             .and_then(|s| s.get(stamp_index).cloned());
+                        view.stamp_detail_open = false;
                     } else if triple_clicked || double_clicked {
                         view.pending_link = None;
                         if let Some(page_text) = view.text_cache.get(&page_index).cloned() {
@@ -3472,14 +3545,14 @@ fn render_doc_content(
                     };
                     let rect = map_search_rect_to_screen(sr, bounds, page_rect, zoom);
                     let fill = if dark_pages {
-                        Color32::from_rgba_unmultiplied(80, 120, 180, 45)
+                        Color32::from_rgba_unmultiplied(80, 120, 180, 18)
                     } else {
-                        Color32::from_rgba_unmultiplied(180, 210, 255, 55)
+                        Color32::from_rgba_unmultiplied(180, 210, 255, 22)
                     };
                     let stroke = if dark_pages {
-                        Color32::from_rgba_unmultiplied(120, 160, 220, 90)
+                        Color32::from_rgba_unmultiplied(120, 160, 220, 55)
                     } else {
-                        Color32::from_rgba_unmultiplied(120, 160, 220, 100)
+                        Color32::from_rgba_unmultiplied(120, 160, 220, 70)
                     };
                     ui.painter().rect_filled(rect, 2.0, fill);
                     ui.painter()

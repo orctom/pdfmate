@@ -57,6 +57,12 @@ pub struct StampAnnotation {
     pub reason: String,
     pub location: String,
     pub date: String,
+    pub cert_subject: String,
+    pub cert_issuer: String,
+    pub cert_valid_from: String,
+    pub cert_valid_to: String,
+    pub validity: String,
+    pub cert_detail: String,
 }
 
 #[derive(Debug, Clone)]

@@ -407,6 +407,14 @@ unsafe fn extract_page_stamps_sys(
                 if bounds_pt.2 > bounds_pt.0 && bounds_pt.3 > bounds_pt.1 {
                     let field_name = cstr_to_string(pdf_annot_field_label(ctx, annot));
                     let (signer, reason, location, date) = signature_info_from_annot(ctx, annot);
+                    let (
+                        cert_subject,
+                        cert_issuer,
+                        cert_valid_from,
+                        cert_valid_to,
+                        validity,
+                        cert_detail,
+                    ) = cert_details_from_annot(ctx, annot);
                     out.push(crate::task::protocol::StampAnnotation {
                         bounds_pt,
                         is_signed: is_signed || is_sig_widget,
@@ -415,6 +423,12 @@ unsafe fn extract_page_stamps_sys(
                         reason,
                         location,
                         date,
+                        cert_subject,
+                        cert_issuer,
+                        cert_valid_from,
+                        cert_valid_to,
+                        validity,
+                        cert_detail,
                     });
                 }
             }
@@ -451,6 +465,14 @@ unsafe fn extract_page_stamps_sys(
                 if bounds_pt.2 > bounds_pt.0 && bounds_pt.3 > bounds_pt.1 {
                     let field_name = cstr_to_string(pdf_annot_field_label(ctx, widget));
                     let (signer, reason, location, date) = signature_info_from_annot(ctx, widget);
+                    let (
+                        cert_subject,
+                        cert_issuer,
+                        cert_valid_from,
+                        cert_valid_to,
+                        validity,
+                        cert_detail,
+                    ) = cert_details_from_annot(ctx, widget);
                     out.push(crate::task::protocol::StampAnnotation {
                         bounds_pt,
                         is_signed: is_signed || is_sig_widget,
@@ -459,6 +481,12 @@ unsafe fn extract_page_stamps_sys(
                         reason,
                         location,
                         date,
+                        cert_subject,
+                        cert_issuer,
+                        cert_valid_from,
+                        cert_valid_to,
+                        validity,
+                        cert_detail,
                     });
                 }
             }
@@ -499,6 +527,178 @@ unsafe fn signature_info_from_annot(
         read(c"Location"),
         read(c"M"),
     )
+}
+
+unsafe fn cert_details_from_annot(
+    ctx: *mut mupdf_sys::fz_context,
+    annot: *mut mupdf_sys::pdf_annot,
+) -> (String, String, String, String, String, String) {
+    use mupdf_sys::*;
+    let obj = pdf_annot_obj(ctx, annot);
+    if obj.is_null() {
+        return default_cert_details();
+    }
+    let v = pdf_dict_gets(ctx, obj, c"V".as_ptr());
+    let sig_obj = if !v.is_null() && pdf_is_dict(ctx, v) != 0 {
+        v
+    } else {
+        obj
+    };
+    let contents = pdf_dict_gets(ctx, sig_obj, c"Contents".as_ptr());
+    if contents.is_null() {
+        return default_cert_details();
+    }
+    let mut len: usize = 0;
+    let ptr = pdf_to_string(ctx, contents, &mut len);
+    if ptr.is_null() || len == 0 {
+        return default_cert_details();
+    }
+    let bytes = std::slice::from_raw_parts(ptr as *const u8, len);
+    parse_cert_bytes(bytes)
+}
+
+fn default_cert_details() -> (String, String, String, String, String, String) {
+    (
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        "未知".to_string(),
+        String::new(),
+    )
+}
+
+fn parse_cert_bytes(bytes: &[u8]) -> (String, String, String, String, String, String) {
+    let tmp_path = std::env::temp_dir().join(format!(
+        "pdfmate-sig-{}-{}.der",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    if std::fs::write(&tmp_path, bytes).is_err() {
+        return default_cert_details();
+    }
+    let out = std::process::Command::new("openssl")
+        .args(["pkcs7", "-inform", "DER", "-in"])
+        .arg(&tmp_path)
+        .args(["-print_certs", "-text", "-noout"])
+        .output();
+    let _ = std::fs::remove_file(&tmp_path);
+    let Ok(out) = out else {
+        return default_cert_details();
+    };
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    if text.trim().is_empty() {
+        return default_cert_details();
+    }
+    let subject = extract_openssl_field(&text, "Subject:");
+    let issuer = extract_openssl_field(&text, "Issuer:");
+    let valid_from = extract_openssl_field(&text, "Not Before:");
+    let valid_to = extract_openssl_field(&text, "Not After :")
+        .if_empty_then(|| extract_openssl_field(&text, "Not After:"));
+    let validity = compute_validity(&valid_from, &valid_to);
+    (subject, issuer, valid_from, valid_to, validity, text)
+}
+
+fn extract_openssl_field(text: &str, key: &str) -> String {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(key) {
+            return rest.trim().to_string();
+        }
+    }
+    String::new()
+}
+
+trait IfEmpty {
+    fn if_empty_then(self, f: impl FnOnce() -> String) -> String;
+}
+impl IfEmpty for String {
+    fn if_empty_then(self, f: impl FnOnce() -> String) -> String {
+        if self.trim().is_empty() {
+            f()
+        } else {
+            self
+        }
+    }
+}
+
+fn compute_validity(from: &str, to: &str) -> String {
+    // Best-effort: openssl gives e.g. "Dec 21 16:00:00 2025 GMT"
+    let from_t = chrono_parse_openssl(from);
+    let to_t = chrono_parse_openssl(to);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    match (from_t, to_t) {
+        (Some(f), Some(t)) => {
+            if now < f {
+                "未生效".to_string()
+            } else if now > t {
+                "已过期".to_string()
+            } else {
+                "有效（在有效期内）".to_string()
+            }
+        }
+        _ => "未知".to_string(),
+    }
+}
+
+fn chrono_parse_openssl(s: &str) -> Option<i64> {
+    // Format: "Dec 22 15:59:59 2026 GMT" or with weekday
+    let s = s.trim();
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    // Try to find pattern: Mon DD HH:MM:SS YYYY GMT
+    if parts.len() < 5 {
+        return None;
+    }
+    let (mon, day, time, year) = if parts.len() == 5 {
+        (parts[0], parts[1], parts[2], parts[3])
+    } else if parts.len() >= 6 {
+        (parts[1], parts[2], parts[3], parts[4])
+    } else {
+        return None;
+    };
+    let month = match mon {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let day: i64 = day.parse().ok()?;
+    let year: i64 = year.parse().ok()?;
+    let tm: Vec<&str> = time.split(':').collect();
+    if tm.len() != 3 {
+        return None;
+    }
+    let h: i64 = tm[0].parse().ok()?;
+    let m: i64 = tm[1].parse().ok()?;
+    let sec: i64 = tm[2].parse().ok()?;
+    // rough unix timestamp (UTC)
+    Some(days_from_civil(year, month, day) * 86400 + h * 3600 + m * 60 + sec)
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = m as u64;
+    let d = d as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe as i64 - 719468
 }
 
 unsafe fn cstr_to_string(ptr: *const std::os::raw::c_char) -> String {
