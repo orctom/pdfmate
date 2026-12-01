@@ -14,13 +14,29 @@ pub struct PdfDoc {
 }
 
 impl PdfDoc {
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, EngineError> {
+    pub fn open(path: impl AsRef<Path>, password: Option<&str>) -> Result<Self, EngineError> {
         let path = path.as_ref();
         let path_str = path
             .to_str()
             .ok_or_else(|| EngineError::OpenFailed("invalid utf-8 path".to_string()))?;
-        let doc =
+        let mut doc =
             mupdf::Document::open(path_str).map_err(|e| EngineError::OpenFailed(e.to_string()))?;
+        let needs_pw = doc
+            .needs_password()
+            .map_err(|e| EngineError::OpenFailed(e.to_string()))?;
+        if needs_pw {
+            match password {
+                Some(pw) => {
+                    let ok = doc
+                        .authenticate(pw)
+                        .map_err(|e| EngineError::OpenFailed(e.to_string()))?;
+                    if !ok {
+                        return Err(EngineError::PasswordIncorrect);
+                    }
+                }
+                None => return Err(EngineError::PasswordRequired),
+            }
+        }
         let page_count = doc
             .page_count()
             .map_err(|e| EngineError::OpenFailed(e.to_string()))? as usize;
@@ -75,6 +91,7 @@ impl PdfDoc {
         index: usize,
         scale_bucket: u32,
         pixels_per_point: f32,
+        rotation_degrees: i32,
     ) -> Result<RenderedPage, EngineError> {
         if index >= self.page_count {
             return Err(EngineError::PageOutOfRange {
@@ -98,8 +115,14 @@ impl PdfDoc {
         let scale = (scale_bucket as f32 / 100.0) * pixels_per_point;
         let width_pt = (bounds.x1 - bounds.x0).max(1.0);
         let height_pt = (bounds.y1 - bounds.y0).max(1.0);
-        let width_px = (width_pt * scale).ceil().max(1.0) as u32;
-        let height_px = (height_pt * scale).ceil().max(1.0) as u32;
+        let rot = rotation_degrees.rem_euclid(360);
+        let (out_w_pt, out_h_pt) = if rot == 90 || rot == 270 {
+            (height_pt, width_pt)
+        } else {
+            (width_pt, height_pt)
+        };
+        let width_px = (out_w_pt * scale).ceil().max(1.0) as u32;
+        let height_px = (out_h_pt * scale).ceil().max(1.0) as u32;
 
         clamp_render_size(width_px, height_px, MAX_RENDER_PIXELS).map_err(
             |ClampError::TooLarge| EngineError::RenderTooLarge {
@@ -108,7 +131,22 @@ impl PdfDoc {
             },
         )?;
 
-        let ctm = Matrix::new_scale(scale, scale);
+        // Build CTM: translate origin, rotate around (0,0), translate into positive area, scale
+        let mut ctm = Matrix::new_translate(-bounds.x0, -bounds.y0);
+        if rot != 0 {
+            ctm = ctm * Matrix::new_rotate(rot as f32);
+        }
+        let (tx, ty) = match rot {
+            90 => (height_pt, 0.0_f32),
+            180 => (width_pt, height_pt),
+            270 => (0.0_f32, width_pt),
+            _ => (0.0_f32, 0.0_f32),
+        };
+        if tx != 0.0 || ty != 0.0 {
+            ctm = ctm * Matrix::new_translate(tx, ty);
+        }
+        ctm = ctm * Matrix::new_scale(scale, scale);
+
         let cs = Colorspace::device_rgb();
         let pixmap =
             page.to_pixmap(&ctm, &cs, false, true)
@@ -309,7 +347,7 @@ impl PdfDoc {
                 page: index,
                 message: e.to_string(),
             })?;
-        Ok(unsafe { extract_page_stamps_sys(&page) })
+        Ok(extract_page_stamps(page))
     }
 
     pub fn extract_document_properties(
@@ -338,220 +376,202 @@ impl PdfDoc {
 }
 
 /// Best-effort extraction of signature/stamp widgets from a PDF page.
-/// Uses mupdf-sys directly for signature dict/cert details not exposed by
-/// mupdf-rs 0.8.x high-level widget APIs.
-unsafe fn extract_page_stamps_sys(
-    page: &mupdf::Page,
-) -> Vec<crate::task::protocol::StampAnnotation> {
-    use mupdf_sys::*;
+/// Uses mupdf-rs 0.8 high-level APIs for iteration/bounds/type; falls back to
+/// PdfObject traversal for signature dict fields and cert extraction.
+fn extract_page_stamps(page: mupdf::Page) -> Vec<crate::task::protocol::StampAnnotation> {
+    use mupdf::pdf::{PdfAnnotationType, PdfPage, WidgetType};
 
-    // mupdf-rs keeps context/page pointers pub(crate); mirror the layouts to
-    // read them. The layouts are stable for mupdf 0.4.4 (single/two pointers).
-    #[repr(C)]
-    struct CtxMirror {
-        inner: *mut fz_context,
-    }
-    #[repr(C)]
-    struct PageMirror {
-        inner: *mut fz_page,
-    }
-
-    let ctx = {
-        let c = mupdf::Context::get();
-        let m: CtxMirror = std::mem::transmute_copy(&c);
-        m.inner
+    let pdf_page = match PdfPage::try_from(page) {
+        Ok(p) => p,
+        Err(_) => return vec![],
     };
-    let fz_page = {
-        let m: &PageMirror = &*(page as *const mupdf::Page as *const PageMirror);
-        m.inner
-    };
-    if ctx.is_null() || fz_page.is_null() {
-        return vec![];
-    }
-
-    let pdf_page = pdf_page_from_fz_page(ctx, fz_page);
-    if pdf_page.is_null() {
-        return vec![];
-    }
 
     let mut out = Vec::new();
-    let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut seen_xrefs: std::collections::HashSet<i32> = std::collections::HashSet::new();
 
-    let mut annot = pdf_first_annot(ctx, pdf_page);
-    while !annot.is_null() {
-        let key = annot as usize;
-        if seen.insert(key) {
-            let subtype = pdf_annot_type(ctx, annot);
-            let is_widget = subtype == PDF_ANNOT_WIDGET;
-            let is_stamp = subtype == PDF_ANNOT_STAMP;
-            let widget_type = if is_widget {
-                pdf_widget_type(ctx, annot)
-            } else {
-                0
-            };
-            let is_signed = is_widget && pdf_widget_is_signed(ctx, annot) != 0;
-            let is_sig_widget = is_widget && widget_type == PDF_WIDGET_TYPE_SIGNATURE;
-            log::debug!(
-                "annot subtype={subtype} widget={is_widget} stamp={is_stamp} widget_type={widget_type} signed={is_signed}"
-            );
-            if is_sig_widget || is_signed || is_stamp {
-                let rect = pdf_bound_annot(ctx, annot);
-                let bounds_pt = (
-                    rect.x0.min(rect.x1),
-                    rect.y0.min(rect.y1),
-                    rect.x0.max(rect.x1),
-                    rect.y0.max(rect.y1),
-                );
-                if bounds_pt.2 > bounds_pt.0 && bounds_pt.3 > bounds_pt.1 {
-                    let field_name = cstr_to_string(pdf_annot_field_label(ctx, annot));
-                    let (signer, reason, location, date) = signature_info_from_annot(ctx, annot);
-                    let (
-                        cert_subject,
-                        cert_issuer,
-                        cert_valid_from,
-                        cert_valid_to,
-                        validity,
-                        cert_detail,
-                    ) = cert_details_from_annot(ctx, annot);
-                    out.push(crate::task::protocol::StampAnnotation {
-                        bounds_pt,
-                        is_signed: is_signed || is_sig_widget,
-                        field_name,
-                        signer,
-                        reason,
-                        location,
-                        date,
-                        cert_subject,
-                        cert_issuer,
-                        cert_valid_from,
-                        cert_valid_to,
-                        validity,
-                        cert_detail,
-                    });
-                }
-            }
+    // Widgets (includes signature widgets)
+    for widget in pdf_page.widgets() {
+        let annot = widget.annotation();
+        let xref = annot.xref().unwrap_or(-1);
+        if xref >= 0 && !seen_xrefs.insert(xref) {
+            continue;
         }
-        annot = pdf_next_annot(ctx, annot);
+        let is_signed = widget.is_signed().unwrap_or(false);
+        let is_sig_widget = matches!(widget.r#type(), Ok(WidgetType::Signature));
+        if !is_signed && !is_sig_widget {
+            continue;
+        }
+        let bounds = match annot.bounds() {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let bounds_pt = (
+            bounds.x0.min(bounds.x1),
+            bounds.y0.min(bounds.y1),
+            bounds.x0.max(bounds.x1),
+            bounds.y0.max(bounds.y1),
+        );
+        if bounds_pt.2 <= bounds_pt.0 || bounds_pt.3 <= bounds_pt.1 {
+            continue;
+        }
+        let field_name = widget.name().unwrap_or(None).unwrap_or_default();
+        let (
+            signer,
+            reason,
+            location,
+            date,
+            cert_subject,
+            cert_issuer,
+            cert_valid_from,
+            cert_valid_to,
+            validity,
+            cert_detail,
+        ) = signature_info_from_widget(&widget);
+        out.push(crate::task::protocol::StampAnnotation {
+            bounds_pt,
+            is_signed: is_signed || is_sig_widget,
+            field_name,
+            signer,
+            reason,
+            location,
+            date,
+            cert_subject,
+            cert_issuer,
+            cert_valid_from,
+            cert_valid_to,
+            validity,
+            cert_detail,
+        });
     }
 
-    let mut widget = pdf_first_widget(ctx, pdf_page);
-    while !widget.is_null() {
-        let key = widget as usize;
-        if seen.insert(key) {
-            let subtype = pdf_annot_type(ctx, widget);
-            let is_widget = subtype == PDF_ANNOT_WIDGET;
-            let is_stamp = subtype == PDF_ANNOT_STAMP;
-            let widget_type = if is_widget {
-                pdf_widget_type(ctx, widget)
-            } else {
-                0
-            };
-            let is_signed = is_widget && pdf_widget_is_signed(ctx, widget) != 0;
-            let is_sig_widget = is_widget && widget_type == PDF_WIDGET_TYPE_SIGNATURE;
-            log::debug!(
-                "widget subtype={subtype} widget={is_widget} stamp={is_stamp} widget_type={widget_type} signed={is_signed}"
-            );
-            if is_sig_widget || is_signed || is_stamp {
-                let rect = pdf_bound_annot(ctx, widget);
-                let bounds_pt = (
-                    rect.x0.min(rect.x1),
-                    rect.y0.min(rect.y1),
-                    rect.x0.max(rect.x1),
-                    rect.y0.max(rect.y1),
-                );
-                if bounds_pt.2 > bounds_pt.0 && bounds_pt.3 > bounds_pt.1 {
-                    let field_name = cstr_to_string(pdf_annot_field_label(ctx, widget));
-                    let (signer, reason, location, date) = signature_info_from_annot(ctx, widget);
-                    let (
-                        cert_subject,
-                        cert_issuer,
-                        cert_valid_from,
-                        cert_valid_to,
-                        validity,
-                        cert_detail,
-                    ) = cert_details_from_annot(ctx, widget);
-                    out.push(crate::task::protocol::StampAnnotation {
-                        bounds_pt,
-                        is_signed: is_signed || is_sig_widget,
-                        field_name,
-                        signer,
-                        reason,
-                        location,
-                        date,
-                        cert_subject,
-                        cert_issuer,
-                        cert_valid_from,
-                        cert_valid_to,
-                        validity,
-                        cert_detail,
-                    });
-                }
-            }
+    // Stamp annotations (non-widget)
+    for annot in pdf_page.annotations() {
+        let atype = match annot.r#type() {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        if !matches!(atype, PdfAnnotationType::Stamp) {
+            continue;
         }
-        widget = pdf_next_widget(ctx, widget);
+        let xref = annot.xref().unwrap_or(-1);
+        if xref >= 0 && !seen_xrefs.insert(xref) {
+            continue;
+        }
+        let bounds = match annot.bounds() {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let bounds_pt = (
+            bounds.x0.min(bounds.x1),
+            bounds.y0.min(bounds.y1),
+            bounds.x0.max(bounds.x1),
+            bounds.y0.max(bounds.y1),
+        );
+        if bounds_pt.2 <= bounds_pt.0 || bounds_pt.3 <= bounds_pt.1 {
+            continue;
+        }
+        let (
+            signer,
+            reason,
+            location,
+            date,
+            cert_subject,
+            cert_issuer,
+            cert_valid_from,
+            cert_valid_to,
+            validity,
+            cert_detail,
+        ) = signature_info_from_annot_obj(annot.object());
+        out.push(crate::task::protocol::StampAnnotation {
+            bounds_pt,
+            is_signed: false,
+            field_name: String::new(),
+            signer,
+            reason,
+            location,
+            date,
+            cert_subject,
+            cert_issuer,
+            cert_valid_from,
+            cert_valid_to,
+            validity,
+            cert_detail,
+        });
     }
 
     log::debug!("stamps found: {}", out.len());
     out
 }
 
-unsafe fn signature_info_from_annot(
-    ctx: *mut mupdf_sys::fz_context,
-    annot: *mut mupdf_sys::pdf_annot,
-) -> (String, String, String, String) {
-    use mupdf_sys::*;
-    let obj = pdf_annot_obj(ctx, annot);
-    if obj.is_null() {
-        return (String::new(), String::new(), String::new(), String::new());
-    }
-    let v = pdf_dict_gets(ctx, obj, c"V".as_ptr());
-    let sig_obj = if !v.is_null() && pdf_is_dict(ctx, v) != 0 {
-        v
-    } else {
-        obj
-    };
-    let read = |key: &std::ffi::CStr| -> String {
-        let val = pdf_dict_gets(ctx, sig_obj, key.as_ptr());
-        if val.is_null() {
-            return String::new();
-        }
-        let s = pdf_to_text_string(ctx, val);
-        cstr_to_string(s)
-    };
-    (
-        read(c"Name"),
-        read(c"Reason"),
-        read(c"Location"),
-        read(c"M"),
-    )
+fn signature_info_from_widget(
+    widget: &mupdf::pdf::PdfWidget,
+) -> (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+) {
+    let obj = widget.annotation().object();
+    signature_info_from_annot_obj(obj)
 }
 
-unsafe fn cert_details_from_annot(
-    ctx: *mut mupdf_sys::fz_context,
-    annot: *mut mupdf_sys::pdf_annot,
-) -> (String, String, String, String, String, String) {
-    use mupdf_sys::*;
-    let obj = pdf_annot_obj(ctx, annot);
-    if obj.is_null() {
-        return default_cert_details();
-    }
-    let v = pdf_dict_gets(ctx, obj, c"V".as_ptr());
-    let sig_obj = if !v.is_null() && pdf_is_dict(ctx, v) != 0 {
-        v
-    } else {
-        obj
+fn pdf_obj_to_string(obj: &mupdf::pdf::PdfObject) -> String {
+    obj.as_string().unwrap_or_default().trim().to_string()
+}
+
+fn signature_info_from_annot_obj(
+    obj: mupdf::pdf::PdfObject,
+) -> (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+) {
+    let sig_obj = obj.get_dict("V").ok().flatten().unwrap_or(obj);
+    let read = |key: &str| -> String {
+        sig_obj
+            .get_dict(key)
+            .ok()
+            .flatten()
+            .map(|o| pdf_obj_to_string(&o))
+            .unwrap_or_default()
     };
-    let contents = pdf_dict_gets(ctx, sig_obj, c"Contents".as_ptr());
-    if contents.is_null() {
-        return default_cert_details();
-    }
-    let mut len: usize = 0;
-    let ptr = pdf_to_string(ctx, contents, &mut len);
-    if ptr.is_null() || len == 0 {
-        return default_cert_details();
-    }
-    let bytes = std::slice::from_raw_parts(ptr as *const u8, len);
-    parse_cert_bytes(bytes)
+    let signer = read("Name");
+    let reason = read("Reason");
+    let location = read("Location");
+    let date = read("M");
+    let (cert_subject, cert_issuer, cert_valid_from, cert_valid_to, validity, cert_detail) =
+        sig_obj
+            .get_dict("Contents")
+            .ok()
+            .flatten()
+            .and_then(|c| c.as_bytes().ok().filter(|b| !b.is_empty()))
+            .map(|b| parse_cert_bytes(&b))
+            .unwrap_or_else(default_cert_details);
+    (
+        signer,
+        reason,
+        location,
+        date,
+        cert_subject,
+        cert_issuer,
+        cert_valid_from,
+        cert_valid_to,
+        validity,
+        cert_detail,
+    )
 }
 
 fn default_cert_details() -> (String, String, String, String, String, String) {
@@ -783,16 +803,6 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146097 + doe as i64 - 719468
-}
-
-unsafe fn cstr_to_string(ptr: *const std::os::raw::c_char) -> String {
-    if ptr.is_null() {
-        return String::new();
-    }
-    std::ffi::CStr::from_ptr(ptr)
-        .to_string_lossy()
-        .trim()
-        .to_string()
 }
 
 #[allow(clippy::too_many_arguments)]

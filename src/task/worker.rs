@@ -142,9 +142,9 @@ fn handle_command(
     active_search: &mut Option<ActiveSearch>,
 ) -> LoopControl {
     match cmd {
-        Command::Open(path) => {
+        Command::Open { path, password } => {
             *active_search = None;
-            match PdfDoc::open(&path) {
+            match PdfDoc::open(&path, password.as_deref()) {
                 Ok(opened) => {
                     let page_count = opened.page_count();
                     let mut page_sizes_pt = Vec::with_capacity(page_count);
@@ -181,6 +181,18 @@ fn handle_command(
                         toc,
                     });
                 }
+                Err(crate::engine::error::EngineError::PasswordRequired) => {
+                    let _ = event_tx.send(WorkerEvent::PasswordRequired {
+                        path,
+                        was_wrong: false,
+                    });
+                }
+                Err(crate::engine::error::EngineError::PasswordIncorrect) => {
+                    let _ = event_tx.send(WorkerEvent::PasswordRequired {
+                        path,
+                        was_wrong: true,
+                    });
+                }
                 Err(e) => {
                     let _ = event_tx.send(WorkerEvent::Fatal(e.to_string()));
                 }
@@ -204,7 +216,12 @@ fn handle_command(
                 return LoopControl::Continue;
             };
 
-            match doc.render_page(key.page_index, key.scale_bucket, pixels_per_point) {
+            match doc.render_page(
+                key.page_index,
+                key.scale_bucket,
+                pixels_per_point,
+                key.rotation_degrees,
+            ) {
                 Ok(page) => {
                     let _ = event_tx.send(WorkerEvent::PageReady { page, request_id });
                 }
@@ -385,7 +402,10 @@ mod tests {
         let handle = spawn_worker();
         handle
             .cmd_tx
-            .send(Command::Open("tests/fixtures/small.pdf".into()))
+            .send(Command::Open {
+                path: "tests/fixtures/small.pdf".into(),
+                password: None,
+            })
             .unwrap();
 
         let msg = handle
@@ -408,6 +428,7 @@ mod tests {
                 key: RenderKey {
                     page_index: 0,
                     scale_bucket: 100,
+                    rotation_degrees: 0,
                 },
                 request_id: 1,
                 pixels_per_point: 1.0,
@@ -452,7 +473,10 @@ mod tests {
         let worker = spawn_worker();
         worker
             .cmd_tx
-            .send(Command::Open("tests/fixtures/small.pdf".into()))
+            .send(Command::Open {
+                path: "tests/fixtures/small.pdf".into(),
+                password: None,
+            })
             .unwrap();
         let mut got_bounds = None;
         for _ in 0..200 {
@@ -475,7 +499,10 @@ mod tests {
         let worker = spawn_worker();
         worker
             .cmd_tx
-            .send(Command::Open("tests/fixtures/search_text.pdf".into()))
+            .send(Command::Open {
+                path: "tests/fixtures/search_text.pdf".into(),
+                password: None,
+            })
             .unwrap();
         for _ in 0..200 {
             if let Ok(WorkerEvent::Opened { .. }) =
@@ -522,7 +549,10 @@ mod tests {
         let worker = spawn_worker();
         worker
             .cmd_tx
-            .send(Command::Open("tests/fixtures/search_text.pdf".into()))
+            .send(Command::Open {
+                path: "tests/fixtures/search_text.pdf".into(),
+                password: None,
+            })
             .unwrap();
         for _ in 0..200 {
             if let Ok(WorkerEvent::Opened { .. }) =
@@ -544,6 +574,7 @@ mod tests {
                 key: RenderKey {
                     page_index: 0,
                     scale_bucket: 100,
+                    rotation_degrees: 0,
                 },
                 request_id: 99,
                 pixels_per_point: 1.0,
@@ -567,7 +598,10 @@ mod tests {
         let worker = spawn_worker();
         worker
             .cmd_tx
-            .send(Command::Open("tests/fixtures/search_text.pdf".into()))
+            .send(Command::Open {
+                path: "tests/fixtures/search_text.pdf".into(),
+                password: None,
+            })
             .unwrap();
         for _ in 0..200 {
             if let Ok(WorkerEvent::Opened { .. }) =
@@ -613,7 +647,10 @@ mod tests {
         let worker = spawn_worker();
         worker
             .cmd_tx
-            .send(Command::Open("tests/fixtures/search_text.pdf".into()))
+            .send(Command::Open {
+                path: "tests/fixtures/search_text.pdf".into(),
+                password: None,
+            })
             .unwrap();
         for _ in 0..200 {
             if let Ok(WorkerEvent::Opened { .. }) =
@@ -652,7 +689,10 @@ mod tests {
         let worker = spawn_worker();
         worker
             .cmd_tx
-            .send(Command::Open("tests/fixtures/search_text.pdf".into()))
+            .send(Command::Open {
+                path: "tests/fixtures/search_text.pdf".into(),
+                password: None,
+            })
             .unwrap();
         for _ in 0..200 {
             if let Ok(WorkerEvent::Opened { .. }) =

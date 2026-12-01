@@ -34,9 +34,19 @@ struct Tab {
 
 enum TabState {
     Pending,
-    Opening { worker: WorkerHandle },
+    Opening {
+        worker: WorkerHandle,
+    },
+    PasswordPrompt {
+        worker: WorkerHandle,
+        path: PathBuf,
+        input: String,
+        was_wrong: bool,
+    },
     Ready(Box<DocView>),
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }
 
 fn tab_path_key(path: &Path) -> String {
@@ -532,6 +542,7 @@ struct DocView {
     properties_open: bool,
     page_input: String,
     layout_cache: Option<(f32, Vec<f32>, Vec<f32>, f32)>,
+    rotation_degrees: i32,
 }
 
 fn install_cjk_fonts(ctx: &egui::Context) {
@@ -675,7 +686,10 @@ impl PdfMateApp {
         };
         let path = self.tabs[idx].path.clone();
         let worker = spawn_worker();
-        if let Err(e) = worker.cmd_tx.send(Command::Open(path.clone())) {
+        if let Err(e) = worker.cmd_tx.send(Command::Open {
+            path: path.clone(),
+            password: None,
+        }) {
             self.tabs[idx].state = TabState::Error {
                 message: format!("failed to send open command: {e}"),
             };
@@ -746,7 +760,7 @@ impl PdfMateApp {
                     let _ = join.join();
                 }
             }
-            TabState::Opening { worker } => {
+            TabState::Opening { worker } | TabState::PasswordPrompt { worker, .. } => {
                 let _ = worker.cmd_tx.send(Command::Close);
                 if let Some(join) = worker.join.take() {
                     let _ = join.join();
@@ -813,6 +827,7 @@ impl PdfMateApp {
                 TabState::Opening { worker } => {
                     let mut became_ready: Option<Box<DocView>> = None;
                     let mut became_error: Option<String> = None;
+                    let mut became_password: Option<(PathBuf, bool)> = None;
                     loop {
                         match worker.event_rx.try_recv() {
                             Ok(event) => match event {
@@ -881,6 +896,7 @@ impl PdfMateApp {
                                         properties_open: false,
                                         page_input: "1".to_string(),
                                         layout_cache: None,
+                                        rotation_degrees: 0,
                                     };
                                     let path_key = normalize_path_key(&view.path);
                                     self.app_state
@@ -926,6 +942,7 @@ impl PdfMateApp {
                                         view.failed.insert(RenderKey {
                                             page_index,
                                             scale_bucket: view.render_zoom_bucket,
+                                            rotation_degrees: view.rotation_degrees,
                                         });
                                     }
                                     // move worker into view
@@ -939,6 +956,13 @@ impl PdfMateApp {
                                     view.worker = old_worker;
                                     became_ready = Some(Box::new(view));
                                     ctx.request_repaint();
+                                    break;
+                                }
+                                WorkerEvent::PasswordRequired {
+                                    path: pw_path,
+                                    was_wrong,
+                                } => {
+                                    became_password = Some((pw_path, was_wrong));
                                     break;
                                 }
                                 WorkerEvent::Fatal(msg) => {
@@ -957,7 +981,21 @@ impl PdfMateApp {
                             }
                         }
                     }
-                    if let Some(msg) = became_error {
+                    if let Some((pw_path, was_wrong)) = became_password {
+                        let old_worker = std::mem::replace(worker, spawn_worker());
+                        // shutdown dummy
+                        let _ = worker.cmd_tx.send(Command::Close);
+                        if let Some(join) = worker.join.take() {
+                            let _ = join.join();
+                        }
+                        state = TabState::PasswordPrompt {
+                            worker: old_worker,
+                            path: pw_path,
+                            input: String::new(),
+                            was_wrong,
+                        };
+                        ctx.request_repaint();
+                    } else if let Some(msg) = became_error {
                         state = TabState::Error { message: msg };
                     } else if let Some(view) = became_ready {
                         state = TabState::Ready(view);
@@ -972,17 +1010,15 @@ impl PdfMateApp {
                             Ok(event) => match event {
                                 WorkerEvent::Opened { .. } => {}
                                 WorkerEvent::PageReady { page, request_id } => {
-                                    view.inflight.remove(&RenderKey {
-                                        page_index: page.page_index,
-                                        scale_bucket: page.scale_bucket,
-                                    });
-                                    if !is_current(request_id, view.request_id) {
-                                        continue;
-                                    }
                                     let key = RenderKey {
                                         page_index: page.page_index,
                                         scale_bucket: page.scale_bucket,
+                                        rotation_degrees: view.rotation_degrees,
                                     };
+                                    view.inflight.remove(&key);
+                                    if !is_current(request_id, view.request_id) {
+                                        continue;
+                                    }
                                     view.failed.remove(&key);
                                     let bytes = page.rgba.len();
                                     let cached = CachedBitmap {
@@ -1157,6 +1193,9 @@ impl PdfMateApp {
                                         ));
                                     }
                                 }
+                                WorkerEvent::PasswordRequired { .. } => {
+                                    // unexpected in ready state; ignore
+                                }
                             },
                             Err(crossbeam_channel::TryRecvError::Empty) => break,
                             Err(crossbeam_channel::TryRecvError::Disconnected) => {
@@ -1171,7 +1210,7 @@ impl PdfMateApp {
                         state = TabState::Error { message: msg };
                     }
                 }
-                TabState::Pending | TabState::Error { .. } => {}
+                TabState::Pending | TabState::PasswordPrompt { .. } | TabState::Error { .. } => {}
             }
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                 tab.state = state;
@@ -1183,6 +1222,51 @@ impl PdfMateApp {
 
 fn scale_bucket_for_zoom(zoom: f32) -> u32 {
     ((zoom * 10.0).round() as u32) * 10
+}
+
+fn effective_page_dim(w: f32, h: f32, rotation_degrees: i32) -> (f32, f32) {
+    let rot = rotation_degrees.rem_euclid(360);
+    if rot == 90 || rot == 270 {
+        (h, w)
+    } else {
+        (w, h)
+    }
+}
+
+/// Map a point in unrotated page coords to rotated page coords (origin 0,0, effective dims).
+fn page_point_to_rotated(px: f32, py: f32, pw: f32, ph: f32, rot: i32) -> (f32, f32) {
+    let rot = rot.rem_euclid(360);
+    match rot {
+        90 => (ph - py, px),
+        180 => (pw - px, ph - py),
+        270 => (py, pw - px),
+        _ => (px, py),
+    }
+}
+
+/// Map a point in rotated page coords back to unrotated page coords.
+fn rotated_point_to_page(rx: f32, ry: f32, pw: f32, ph: f32, rot: i32) -> (f32, f32) {
+    let rot = rot.rem_euclid(360);
+    match rot {
+        90 => (ry, ph - rx),
+        180 => (pw - rx, ph - ry),
+        270 => (pw - ry, rx),
+        _ => (rx, ry),
+    }
+}
+
+fn page_rect_to_rotated(
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    pw: f32,
+    ph: f32,
+    rot: i32,
+) -> (f32, f32, f32, f32) {
+    let (ax, ay) = page_point_to_rotated(x0, y0, pw, ph, rot);
+    let (bx, by) = page_point_to_rotated(x1, y1, pw, ph, rot);
+    (ax.min(bx), ay.min(by), ax.max(bx), ay.max(by))
 }
 
 fn is_current(request_id: u64, current: u64) -> bool {
@@ -1254,12 +1338,24 @@ fn map_search_rect_to_screen(
     bounds: (f32, f32, f32, f32),
     page_rect: egui::Rect,
     zoom: f32,
+    pw: f32,
+    ph: f32,
+    rotation_degrees: i32,
 ) -> egui::Rect {
     let (bx0, by0, _, _) = bounds;
-    let x0 = page_rect.left() + (r.x0 - bx0) * zoom;
-    let y0 = page_rect.top() + (r.y0 - by0) * zoom;
-    let x1 = page_rect.left() + (r.x1 - bx0) * zoom;
-    let y1 = page_rect.top() + (r.y1 - by0) * zoom;
+    let (rx0, ry0, rx1, ry1) = page_rect_to_rotated(
+        r.x0 - bx0,
+        r.y0 - by0,
+        r.x1 - bx0,
+        r.y1 - by0,
+        pw,
+        ph,
+        rotation_degrees,
+    );
+    let x0 = page_rect.left() + rx0 * zoom;
+    let y0 = page_rect.top() + ry0 * zoom;
+    let x1 = page_rect.left() + rx1 * zoom;
+    let y1 = page_rect.top() + ry1 * zoom;
     egui::Rect::from_min_max(
         egui::pos2(x0.min(x1), y0.min(y1)),
         egui::pos2(x0.max(x1), y0.max(y1)),
@@ -1278,10 +1374,22 @@ fn match_scroll_y(view: &DocView, page_index: usize, match_in_page: usize) -> Op
     let bounds = view.page_bounds_pt.get(page_index).copied()?;
     let mut y = 0.0f32;
     for i in 0..page_index {
-        let h = view.page_sizes_pt.get(i).map(|(_, h)| *h).unwrap_or(0.0);
-        y += h * view.zoom + PAGE_GAP_PT * view.zoom;
+        let (pw, ph) = view.page_sizes_pt.get(i).copied().unwrap_or((0.0, 0.0));
+        let (_ew, eh) = effective_page_dim(pw, ph, view.rotation_degrees);
+        y += eh * view.zoom + PAGE_GAP_PT * view.zoom;
     }
-    let target = y + (r.y0 - bounds.1) * view.zoom - 24.0;
+    let (pw, ph) = view.page_sizes_pt.get(page_index).copied()?;
+    let (rx0, ry0, rx1, ry1) = page_rect_to_rotated(
+        r.x0 - bounds.0,
+        r.y0 - bounds.1,
+        r.x1 - bounds.0,
+        r.y1 - bounds.1,
+        pw,
+        ph,
+        view.rotation_degrees,
+    );
+    let _ = (rx0, rx1, ry1);
+    let target = y + ry0 * view.zoom - 24.0;
     Some(target.max(0.0))
 }
 
@@ -1365,7 +1473,7 @@ mod tests {
         };
         let bounds = (100.0, 10.0, 200.0, 110.0);
         let page_rect = egui::Rect::from_min_size(egui::pos2(50.0, 80.0), egui::vec2(200.0, 200.0));
-        let mapped = map_search_rect_to_screen(rect, bounds, page_rect, 2.0);
+        let mapped = map_search_rect_to_screen(rect, bounds, page_rect, 2.0, 100.0, 100.0, 0);
         assert_eq!(mapped.min.x, 70.0);
         assert_eq!(mapped.min.y, 100.0);
         assert_eq!(mapped.max.x, 110.0);
@@ -1774,6 +1882,7 @@ impl eframe::App for PdfMateApp {
         let mut zoom_in = false;
         let mut zoom_out = false;
         let mut fit_width = false;
+        let mut rotate_cw = false;
         let mut retry_failed = false;
         let mut open_recent: Option<String> = None;
         let mut clear_recent = false;
@@ -2079,6 +2188,7 @@ impl eframe::App for PdfMateApp {
             zoom_in = action.zoom_in;
             zoom_out = action.zoom_out;
             fit_width = action.fit_width;
+            rotate_cw = action.rotate_cw;
             retry_failed = action.retry_failed;
             search_prev = action.search_prev;
             search_next = action.search_next;
@@ -2366,11 +2476,22 @@ impl eframe::App for PdfMateApp {
                 view.pending_zoom = Some((view.zoom, Instant::now()));
             }
         }
+        if rotate_cw {
+            if let Some(view) = self.active_doc_mut() {
+                view.rotation_degrees = (view.rotation_degrees + 90) % 360;
+                view.cache = BitmapLruCache::new(DEFAULT_CACHE_BYTES);
+                view.inflight.clear();
+                view.failed.clear();
+                view.request_id = view.request_id.wrapping_add(1);
+                view.layout_cache = None;
+            }
+        }
         if fit_width {
             let available_width = ctx.available_rect().width().max(100.0);
             if let Some(view) = self.active_doc_mut() {
-                if let Some((w, _)) = view.page_sizes_pt.first() {
-                    let target = (available_width - 40.0) / (*w).max(1.0);
+                if let Some((w, h)) = view.page_sizes_pt.first() {
+                    let ew = effective_page_dim(*w, *h, view.rotation_degrees).0;
+                    let target = (available_width - 40.0) / ew.max(1.0);
                     view.zoom = target.clamp(MIN_ZOOM, MAX_ZOOM);
                     view.pending_zoom = Some((view.zoom, Instant::now()));
                 }
@@ -2542,11 +2663,44 @@ impl eframe::App for PdfMateApp {
                     });
                     return;
                 };
+                let tab_path = self.tabs[idx].path.display().to_string();
+                let mut password_submit: Option<String> = None;
                 match &mut self.tabs[idx].state {
                     TabState::Pending | TabState::Opening { .. } => {
-                        let path = self.tabs[idx].path.display().to_string();
                         ui.centered_and_justified(|ui| {
-                            ui.label(format!("Opening {}...", path));
+                            ui.label(format!("Opening {}...", tab_path));
+                        });
+                    }
+                    TabState::PasswordPrompt {
+                        input, was_wrong, ..
+                    } => {
+                        let wrong = *was_wrong;
+                        ui.centered_and_justified(|ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space(40.0);
+                                ui.label(format!("Password required: {tab_path}"));
+                                if wrong {
+                                    ui.colored_label(
+                                        Color32::RED,
+                                        "Incorrect password, try again.",
+                                    );
+                                }
+                                let resp = ui.add(
+                                    egui::TextEdit::singleline(input)
+                                        .password(true)
+                                        .hint_text("Password")
+                                        .desired_width(260.0),
+                                );
+                                let submitted = resp.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                let btn = ui.button("Open");
+                                if submitted || btn.clicked() {
+                                    password_submit = Some(input.clone());
+                                }
+                                if !resp.has_focus() && !resp.lost_focus() {
+                                    resp.request_focus();
+                                }
+                            });
                         });
                     }
                     TabState::Error { message } => {
@@ -2560,6 +2714,18 @@ impl eframe::App for PdfMateApp {
                         if let Some(msg) = view.status_notice.take() {
                             self.status_message = Some(msg);
                         }
+                    }
+                }
+                if let Some(pw) = password_submit {
+                    let state = std::mem::replace(&mut self.tabs[idx].state, TabState::Pending);
+                    if let TabState::PasswordPrompt { worker, path, .. } = state {
+                        let _ = worker.cmd_tx.send(Command::Open {
+                            path,
+                            password: Some(pw),
+                        });
+                        self.tabs[idx].state = TabState::Opening { worker };
+                    } else {
+                        self.tabs[idx].state = state;
                     }
                 }
             });
@@ -3179,7 +3345,7 @@ fn render_doc(
     let max_page_w = view
         .page_sizes_pt
         .iter()
-        .map(|(w, _)| w * view.zoom)
+        .map(|(w, h)| effective_page_dim(*w, *h, view.rotation_degrees).0 * view.zoom)
         .fold(0.0f32, f32::max);
     let viewport_w = ui.clip_rect().width();
     let h_id = ui.make_persistent_id(egui::Id::new(("doc_scroll_h", tab_id)));
@@ -3211,7 +3377,11 @@ fn render_doc_content(
         {
             (h.clone(), t.clone(), *th)
         } else {
-            let h: Vec<f32> = view.page_sizes_pt.iter().map(|(_, ph)| ph * zoom).collect();
+            let h: Vec<f32> = view
+                .page_sizes_pt
+                .iter()
+                .map(|(pw, ph)| effective_page_dim(*pw, *ph, view.rotation_degrees).1 * zoom)
+                .collect();
             let t = page_y_offsets(&h, page_gap);
             let th = total_height(&h, page_gap);
             view.layout_cache = Some((zoom, h.clone(), t.clone(), th));
@@ -3224,7 +3394,7 @@ fn render_doc_content(
         let max_page_w = view
             .page_sizes_pt
             .iter()
-            .map(|(w, _)| w * zoom)
+            .map(|(w, h)| effective_page_dim(*w, *h, view.rotation_degrees).0 * zoom)
             .fold(0.0f32, f32::max);
         let avail_w = ui.available_width();
         let content_w = if max_page_w > avail_w {
@@ -3267,7 +3437,12 @@ fn render_doc_content(
                 let idx = lo.saturating_sub(1);
                 if idx < n {
                     let h = page_heights_screen[idx];
-                    let w = view.page_sizes_pt[idx].0 * zoom;
+                    let (ew_pt, _eh_pt) = effective_page_dim(
+                        view.page_sizes_pt[idx].0,
+                        view.page_sizes_pt[idx].1,
+                        view.rotation_degrees,
+                    );
+                    let w = ew_pt * zoom;
                     let x = rect.left() + ((rect.width() - w) / 2.0).max(0.0);
                     let y = rect.top() + tops[idx];
                     let page_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
@@ -3284,8 +3459,15 @@ fn render_doc_content(
                     view.page_sizes_pt[page_index].0,
                     view.page_sizes_pt[page_index].1,
                 ));
-                let page_x = (pos.x - page_rect.left()) / zoom + bounds.0;
-                let page_y = (pos.y - page_rect.top()) / zoom + bounds.1;
+                let (pw, ph) = (
+                    view.page_sizes_pt[page_index].0,
+                    view.page_sizes_pt[page_index].1,
+                );
+                let rx = (pos.x - page_rect.left()) / zoom;
+                let ry = (pos.y - page_rect.top()) / zoom;
+                let (ux, uy) = rotated_point_to_page(rx, ry, pw, ph, view.rotation_degrees);
+                let page_x = ux + bounds.0;
+                let page_y = uy + bounds.1;
 
                 request_page_links_if_needed(view, page_index);
                 request_page_stamps_if_needed(view, page_index);
@@ -3387,7 +3569,12 @@ fn render_doc_content(
                                 let mut p_rect = None;
                                 if press_page < view.page_count.min(tops.len()) {
                                     let ph = page_heights_screen[press_page];
-                                    let pw = view.page_sizes_pt[press_page].0 * zoom;
+                                    let (epw_pt, _) = effective_page_dim(
+                                        view.page_sizes_pt[press_page].0,
+                                        view.page_sizes_pt[press_page].1,
+                                        view.rotation_degrees,
+                                    );
+                                    let pw = epw_pt * zoom;
                                     let px = rect.left() + ((rect.width() - pw) / 2.0).max(0.0);
                                     let py = rect.top() + tops[press_page];
                                     p_rect = Some(Rect::from_min_size(
@@ -3396,8 +3583,21 @@ fn render_doc_content(
                                     ));
                                 }
                                 if let Some(pr) = p_rect {
-                                    let ppx = (pending.press_pos.x - pr.left()) / zoom + pbounds.0;
-                                    let ppy = (pending.press_pos.y - pr.top()) / zoom + pbounds.1;
+                                    let (pw_pt, ph_pt) = (
+                                        view.page_sizes_pt[press_page].0,
+                                        view.page_sizes_pt[press_page].1,
+                                    );
+                                    let rrx = (pending.press_pos.x - pr.left()) / zoom;
+                                    let rry = (pending.press_pos.y - pr.top()) / zoom;
+                                    let (ux, uy) = rotated_point_to_page(
+                                        rrx,
+                                        rry,
+                                        pw_pt,
+                                        ph_pt,
+                                        view.rotation_degrees,
+                                    );
+                                    let ppx = ux + pbounds.0;
+                                    let ppy = uy + pbounds.1;
                                     if let Some(anchor) = hit_test_page_text(&page_text, ppx, ppy) {
                                         view.selection = Some(SelectionState {
                                             anchor: anchor.clone(),
@@ -3442,7 +3642,12 @@ fn render_doc_content(
                     if !should_cancel_link_click(pending.press_pos, pos, 5.0) {
                         let same_link = if pending.page_index < view.page_count.min(tops.len()) {
                             let ph = page_heights_screen[pending.page_index];
-                            let pw = view.page_sizes_pt[pending.page_index].0 * zoom;
+                            let (epw_pt, _) = effective_page_dim(
+                                view.page_sizes_pt[pending.page_index].0,
+                                view.page_sizes_pt[pending.page_index].1,
+                                view.rotation_degrees,
+                            );
+                            let pw = epw_pt * zoom;
                             let px = rect.left() + ((rect.width() - pw) / 2.0).max(0.0);
                             let py = rect.top() + tops[pending.page_index];
                             let pr = Rect::from_min_size(Pos2::new(px, py), Vec2::new(pw, ph));
@@ -3451,8 +3656,21 @@ fn render_doc_content(
                                 .get(pending.page_index)
                                 .copied()
                                 .unwrap_or((0.0, 0.0, 0.0, 0.0));
-                            let rpx = (pos.x - pr.left()) / zoom + pbounds.0;
-                            let rpy = (pos.y - pr.top()) / zoom + pbounds.1;
+                            let (pw_pt, ph_pt) = (
+                                view.page_sizes_pt[pending.page_index].0,
+                                view.page_sizes_pt[pending.page_index].1,
+                            );
+                            let rrx = (pos.x - pr.left()) / zoom;
+                            let rry = (pos.y - pr.top()) / zoom;
+                            let (ux, uy) = rotated_point_to_page(
+                                rrx,
+                                rry,
+                                pw_pt,
+                                ph_pt,
+                                view.rotation_degrees,
+                            );
+                            let rpx = ux + pbounds.0;
+                            let rpy = uy + pbounds.1;
                             view.link_cache
                                 .get(&pending.page_index)
                                 .and_then(|links| hit_test_link(links, rpx, rpy))
@@ -3551,6 +3769,7 @@ fn render_doc_content(
             let key = RenderKey {
                 page_index,
                 scale_bucket: target_bucket,
+                rotation_degrees: view.rotation_degrees,
             };
             if view.cache.contains(&key)
                 || view.inflight.contains(&key)
@@ -3580,9 +3799,11 @@ fn render_doc_content(
             let key = RenderKey {
                 page_index,
                 scale_bucket: target_bucket,
+                rotation_degrees: view.rotation_degrees,
             };
-            let page_w_pt = view.page_sizes_pt[page_index].0;
-            let w = page_w_pt * zoom;
+            let (upw, uph) = view.page_sizes_pt[page_index];
+            let (ew_pt, _eh_pt) = effective_page_dim(upw, uph, view.rotation_degrees);
+            let w = ew_pt * zoom;
             let h = page_heights_screen[page_index];
             let x = rect.left() + ((rect.width() - w) / 2.0).max(0.0);
             let y = rect.top() + tops[page_index];
@@ -3661,14 +3882,21 @@ fn render_doc_content(
                     .and_then(|ci| view.global_matches.get(ci).copied())
                     .filter(|(p, _)| *p == page_index)
                     .map(|(_, i)| i);
-                let bounds = view.page_bounds_pt.get(page_index).copied().unwrap_or((
-                    0.0,
-                    0.0,
-                    page_w_pt,
-                    view.page_sizes_pt[page_index].1,
-                ));
+                let bounds = view
+                    .page_bounds_pt
+                    .get(page_index)
+                    .copied()
+                    .unwrap_or((0.0, 0.0, upw, uph));
                 for (i, r) in matches.iter().enumerate() {
-                    let rect = map_search_rect_to_screen(*r, bounds, page_rect, zoom);
+                    let rect = map_search_rect_to_screen(
+                        *r,
+                        bounds,
+                        page_rect,
+                        zoom,
+                        upw,
+                        uph,
+                        view.rotation_degrees,
+                    );
                     let is_current = current_on_page == Some(i);
                     let fill = if is_current {
                         Color32::from_rgba_unmultiplied(255, 140, 0, 110)
@@ -3688,12 +3916,11 @@ fn render_doc_content(
 
             request_page_stamps_if_needed(view, page_index);
             if let Some(stamps) = view.stamp_cache.get(&page_index) {
-                let bounds = view.page_bounds_pt.get(page_index).copied().unwrap_or((
-                    0.0,
-                    0.0,
-                    page_w_pt,
-                    view.page_sizes_pt[page_index].1,
-                ));
+                let bounds = view
+                    .page_bounds_pt
+                    .get(page_index)
+                    .copied()
+                    .unwrap_or((0.0, 0.0, upw, uph));
                 for stamp in stamps {
                     let sr = crate::task::protocol::SearchRect {
                         x0: stamp.bounds_pt.0,
@@ -3701,7 +3928,15 @@ fn render_doc_content(
                         x1: stamp.bounds_pt.2,
                         y1: stamp.bounds_pt.3,
                     };
-                    let rect = map_search_rect_to_screen(sr, bounds, page_rect, zoom);
+                    let rect = map_search_rect_to_screen(
+                        sr,
+                        bounds,
+                        page_rect,
+                        zoom,
+                        upw,
+                        uph,
+                        view.rotation_degrees,
+                    );
                     let fill = if dark_pages {
                         Color32::from_rgba_unmultiplied(80, 120, 180, 5)
                     } else {
@@ -3727,12 +3962,11 @@ fn render_doc_content(
             if let Some((start, end)) = sel_range {
                 if page_index >= start.page && page_index <= end.page {
                     if let Some(page_text) = view.text_cache.get(&page_index) {
-                        let bounds = view.page_bounds_pt.get(page_index).copied().unwrap_or((
-                            0.0,
-                            0.0,
-                            page_w_pt,
-                            view.page_sizes_pt[page_index].1,
-                        ));
+                        let bounds = view
+                            .page_bounds_pt
+                            .get(page_index)
+                            .copied()
+                            .unwrap_or((0.0, 0.0, upw, uph));
                         // One highlight rect per selected LINE: the vertical
                         // extent is tiled to the midpoint between adjacent
                         // selected lines so consecutive lines form one
@@ -3801,6 +4035,9 @@ fn render_doc_content(
                                     bounds,
                                     page_rect,
                                     zoom,
+                                    upw,
+                                    uph,
+                                    view.rotation_degrees,
                                 ));
                             }
                         }

@@ -20,6 +20,7 @@ pub enum Icon {
     FitWidth,
     ZoomIn,
     ZoomOut,
+    RotateCw,
     Close,
     Menu,
     Sun,
@@ -178,6 +179,30 @@ pub fn draw(painter: &egui::Painter, icon: Icon, rect: egui::Rect, color: egui::
                     stroke,
                 );
             }
+        }
+        Icon::RotateCw => {
+            let r = 0.22 * s;
+            let start = -std::f32::consts::FRAC_PI_2; // top
+            let sweep = std::f32::consts::TAU * 0.78;
+            let steps = 18;
+            for i in 0..steps {
+                let a0 = start + sweep * (i as f32 / steps as f32);
+                let a1 = start + sweep * ((i + 1) as f32 / steps as f32);
+                painter.line_segment(
+                    [
+                        egui::pos2(c.x + r * a0.cos(), c.y + r * a0.sin()),
+                        egui::pos2(c.x + r * a1.cos(), c.y + r * a1.sin()),
+                    ],
+                    stroke,
+                );
+            }
+            let end_a = start + sweep;
+            let tip = egui::pos2(c.x + r * end_a.cos(), c.y + r * end_a.sin());
+            let t = egui::vec2(end_a.cos(), end_a.sin());
+            let n = egui::vec2(-end_a.sin(), end_a.cos());
+            let ah = 0.10 * s;
+            painter.line_segment([tip, tip - t * ah - n * ah * 0.7], stroke);
+            painter.line_segment([tip, tip - t * ah + n * ah * 0.7], stroke);
         }
         Icon::Close => {
             painter.line_segment([p(-0.20, -0.20), p(0.20, 0.20)], stroke);

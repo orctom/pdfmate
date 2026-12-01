@@ -6,6 +6,7 @@ use crate::engine::{error::EngineError, render::RenderedPage};
 pub struct RenderKey {
     pub page_index: usize,
     pub scale_bucket: u32,
+    pub rotation_degrees: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,7 +82,10 @@ pub struct DocumentProperties {
 
 #[derive(Debug)]
 pub enum Command {
-    Open(PathBuf),
+    Open {
+        path: PathBuf,
+        password: Option<String>,
+    },
     Render {
         key: RenderKey,
         request_id: u64,
@@ -120,6 +124,10 @@ pub enum WorkerEvent {
         page_bounds_pt: Vec<(f32, f32, f32, f32)>,
         failed_pages: Vec<usize>,
         toc: Vec<crate::engine::toc::TocNode>,
+    },
+    PasswordRequired {
+        path: PathBuf,
+        was_wrong: bool,
     },
     PageReady {
         page: RenderedPage,

@@ -4,6 +4,10 @@ use thiserror::Error;
 pub enum EngineError {
     #[error("failed to open document: {0}")]
     OpenFailed(String),
+    #[error("password required")]
+    PasswordRequired,
+    #[error("incorrect password")]
+    PasswordIncorrect,
     #[error("failed to load page {page}: {message}")]
     PageLoadFailed { page: usize, message: String },
     #[error("failed to render page {page}: {message}")]

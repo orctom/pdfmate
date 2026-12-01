@@ -6,6 +6,7 @@ pub struct BottomBarAction {
     pub zoom_in: bool,
     pub zoom_out: bool,
     pub fit_width: bool,
+    pub rotate_cw: bool,
     pub retry_failed: bool,
     pub search_prev: bool,
     pub search_next: bool,
@@ -36,6 +37,7 @@ pub fn show_bottom_bar(
         zoom_in: false,
         zoom_out: false,
         fit_width: false,
+        rotate_cw: false,
         retry_failed: false,
         search_prev: false,
         search_next: false,
@@ -192,6 +194,9 @@ pub fn show_bottom_bar(
 
             if has_failed && icon_btn(ui, Icon::Retry, "重试失败页").clicked() {
                 action.retry_failed = true;
+            }
+            if icon_btn(ui, Icon::RotateCw, "旋转").clicked() {
+                action.rotate_cw = true;
             }
             if icon_btn(ui, Icon::FitWidth, "适应宽度").clicked() {
                 action.fit_width = true;
