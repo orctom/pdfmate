@@ -547,6 +547,7 @@ struct DocView {
     rotation_degrees: i32,
     last_scroll_activity: Option<Instant>,
     last_zoom_activity: Option<Instant>,
+    last_viewport: Option<egui::Rect>,
 }
 
 fn install_cjk_fonts(ctx: &egui::Context) {
@@ -903,6 +904,7 @@ impl PdfMateApp {
                                         rotation_degrees: 0,
                                         last_scroll_activity: None,
                                         last_zoom_activity: None,
+                                        last_viewport: None,
                                     };
                                     let path_key = normalize_path_key(&view.path);
                                     self.app_state
@@ -2524,7 +2526,8 @@ impl eframe::App for PdfMateApp {
             if let Some(view) = self.active_doc_mut() {
                 if let Some((w, h)) = view.page_sizes_pt.first() {
                     let ew = effective_page_dim(*w, *h, view.rotation_degrees).0;
-                    let target = (available_width - 40.0) / ew.max(1.0);
+                    // Fit to 90% of the visible width so wide pages keep a margin.
+                    let target = (available_width * 0.9) / ew.max(1.0);
                     let z = target.clamp(MIN_ZOOM, MAX_ZOOM);
                     set_zoom_with_activity(view, z, Instant::now());
                 }
@@ -2550,13 +2553,18 @@ impl eframe::App for PdfMateApp {
                 let old_zoom = view.zoom;
                 let new_zoom = (view.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
                 if (new_zoom - old_zoom).abs() > f32::EPSILON {
-                    if let Some(pos) = pointer_pos {
-                        view.zoom_anchor = Some(ZoomAnchor {
-                            pointer_pos: pos,
-                            old_zoom,
-                        });
-                        view.pending_scroll_y = None;
-                        view.scroll_to_page = None;
+                    let pointer_in_doc = pointer_pos
+                        .zip(view.last_viewport)
+                        .is_some_and(|(pos, r)| r.contains(pos));
+                    if pointer_in_doc {
+                        if let Some(pos) = pointer_pos {
+                            view.zoom_anchor = Some(ZoomAnchor {
+                                pointer_pos: pos,
+                                old_zoom,
+                            });
+                            view.pending_scroll_y = None;
+                            view.scroll_to_page = None;
+                        }
                     }
                     set_zoom_with_activity(view, new_zoom, Instant::now());
                 }
@@ -2686,7 +2694,7 @@ impl eframe::App for PdfMateApp {
         } else {
             ctx.style().visuals.panel_fill
         };
-        egui::CentralPanel::default()
+        let central = egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(&ctx.style()).fill(canvas_fill))
             .show(ctx, |ui| {
                 let Some(idx) = active_idx else {
@@ -2763,6 +2771,7 @@ impl eframe::App for PdfMateApp {
             });
 
         if let Some(view) = self.active_doc_mut() {
+            view.last_viewport = Some(central.response.rect);
             render_properties_modal(ctx, view);
             render_stamp_modal(ctx, view);
             render_stamp_cert_detail(ctx, view);
