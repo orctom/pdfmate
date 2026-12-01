@@ -3010,13 +3010,13 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
         .resizable(false)
         // No `.anchor`: anchored windows are re-positioned every frame and
         // cannot be dragged by the title bar. Start centered instead.
-        .default_pos(screen.center() - egui::vec2(280.0, 160.0))
+        .default_pos(screen.center() - egui::vec2(340.0, 160.0))
         .show(ctx, |ui| {
             // egui sizes non-resizable windows to their CONTENT (Resize
             // ignores min/max without a stroke), so pin the width by giving
-            // the content a fixed minimum width: 560 outer minus margins.
+            // the content a fixed minimum width: 680 outer minus margins.
             let margins = egui::Frame::window(&ctx.style()).total_margin().sum().x;
-            ui.set_min_width(560.0 - margins);
+            ui.set_min_width(680.0 - margins);
             egui::Grid::new("stamp_info_grid")
                 .num_columns(2)
                 .spacing([12.0, 8.0])
