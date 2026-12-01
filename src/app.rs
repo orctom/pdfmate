@@ -3026,9 +3026,17 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
     if open_detail {
         view.stamp_detail_open = true;
     }
-    if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    // ESC closes only the top-most modal (cert detail first).
+    let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    if esc && view.stamp_detail_open {
+        view.stamp_detail_open = false;
+        view.cert_detail_selection = None;
+        return;
+    }
+    if !open || esc {
         view.open_stamp = None;
         view.stamp_detail_open = false;
+        view.cert_detail_selection = None;
     }
 }
 
@@ -3038,9 +3046,9 @@ fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
     }
     let Some(stamp) = view.open_stamp.clone() else {
         view.stamp_detail_open = false;
+        view.cert_detail_selection = None;
         return;
     };
-    show_modal_shield(ctx, "cert_detail_shield", "证书详情");
     let mut open = true;
     let screen = ctx.screen_rect();
     egui::Window::new("证书详情")
@@ -3068,7 +3076,20 @@ fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
     if !open {
         view.stamp_detail_open = false;
         view.cert_detail_selection = None;
+        return;
     }
+    // Deterministic stacking: stamp window < shield < cert window, re-applied
+    // every frame so reopening (including after ESC) cannot leave the detail
+    // window trapped under the info window.
+    let raise = |ctx: &egui::Context, title: &str| {
+        ctx.memory_mut(|m| {
+            m.areas_mut()
+                .move_to_top(LayerId::new(egui::Order::Middle, egui::Id::new(title)));
+        });
+    };
+    raise(ctx, "证书信息");
+    raise(ctx, "stamp_modal_shield");
+    raise(ctx, "证书详情");
 }
 
 /// Read-only monospace text view whose selection highlight is painted
@@ -3121,11 +3142,12 @@ fn render_selectable_text_view(ui: &mut egui::Ui, text: &str, id_src: &str, view
     }
 
     // Selection rects painted BEFORE the galley so text keeps its color.
+    // Same colors as the PDF page selection highlight.
     let dark_mode = ui.visuals().dark_mode;
     let highlight = if dark_mode {
-        Color32::from_rgba_unmultiplied(55, 95, 150, 190)
+        Color32::from_rgba_unmultiplied(85, 90, 100, 115)
     } else {
-        Color32::from_rgba_unmultiplied(85, 145, 225, 180)
+        Color32::from_rgba_unmultiplied(168, 203, 255, 102)
     };
     if sel_anchor != sel_focus {
         let (start, end) = (sel_anchor.min(sel_focus), sel_anchor.max(sel_focus));
