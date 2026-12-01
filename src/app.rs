@@ -3017,6 +3017,16 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
             // the content a fixed minimum width: 680 outer minus margins.
             let margins = egui::Frame::window(&ctx.style()).total_margin().sum().x;
             ui.set_min_width(680.0 - margins);
+            // Make selectable labels match the page selection look.
+            // egui's label selection paints `selection.bg_fill` over the text
+            // after halving it in LINEAR space (rgb and alpha), so
+            // pre-compensate with 2x values (premultiplied, stored as-is).
+            let dark_mode = ui.visuals().dark_mode;
+            ui.style_mut().visuals.selection.bg_fill = if dark_mode {
+                Color32::from_rgba_premultiplied(55, 60, 65, 230)
+            } else {
+                Color32::from_rgba_premultiplied(94, 113, 141, 204)
+            };
             egui::Grid::new("stamp_info_grid")
                 .num_columns(2)
                 .spacing([12.0, 8.0])
