@@ -25,6 +25,8 @@ const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 5.0;
 const ZOOM_STEP: f32 = 0.1;
 const ZOOM_DEBOUNCE_MS: u64 = 120;
+const MAX_INFLIGHT_RENDERS: usize = 3;
+const MAX_TEXTURE_UPLOADS_PER_FRAME: usize = 2;
 
 struct Tab {
     id: u64,
@@ -3772,7 +3774,21 @@ fn render_doc_content(
 
         // Dispatch render requests for visible+prefetch pages
         let target_bucket = view.render_zoom_bucket;
-        let mut want: Vec<usize> = range.clone().collect();
+        let scroll_delta = ui.ctx().input(|i| i.smooth_scroll_delta.y.abs());
+        let scrolling_fast = scroll_delta > 80.0;
+        let dispatch_range = if scrolling_fast {
+            visible_page_range(
+                &tops,
+                &page_heights_screen,
+                scroll_offset.max(0.0),
+                viewport_h,
+                0,
+            )
+            .unwrap_or(range.clone())
+        } else {
+            range.clone()
+        };
+        let mut want: Vec<usize> = dispatch_range.collect();
         want.sort_by_key(|&p| {
             let top = tops[p];
             let h = page_heights_screen[p];
@@ -3780,7 +3796,14 @@ fn render_doc_content(
             (mid - center_y).abs() as i32
         });
 
+        let zoom_settling = view.pending_zoom.is_some();
         for page_index in want {
+            if zoom_settling {
+                break;
+            }
+            if view.inflight.len() >= MAX_INFLIGHT_RENDERS {
+                break;
+            }
             let key = RenderKey {
                 page_index,
                 scale_bucket: target_bucket,
@@ -3810,6 +3833,7 @@ fn render_doc_content(
         }
 
         // Draw visible pages
+        let mut tex_uploads = 0usize;
         for page_index in range {
             let key = RenderKey {
                 page_index,
@@ -3825,7 +3849,7 @@ fn render_doc_content(
             let page_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
 
             let mut drew = false;
-            let draw_key = if view.cache.contains(&key) {
+            let mut draw_key = if view.cache.contains(&key) {
                 Some(key)
             } else {
                 view.cache
@@ -3834,32 +3858,50 @@ fn render_doc_content(
                     .min_by_key(|(k, _)| (k.scale_bucket as i32 - target_bucket as i32).abs())
                     .map(|(k, _)| *k)
             };
+            if let Some(k) = draw_key {
+                let needs_upload = view.cache.get(&k).is_some_and(|c| c.texture.is_none());
+                if needs_upload && tex_uploads >= MAX_TEXTURE_UPLOADS_PER_FRAME {
+                    // Prefer an already-uploaded fallback to avoid a frame spike.
+                    draw_key = view
+                        .cache
+                        .iter()
+                        .filter(|(k2, c)| k2.page_index == page_index && c.texture.is_some())
+                        .min_by_key(|(k2, _)| (k2.scale_bucket as i32 - target_bucket as i32).abs())
+                        .map(|(k2, _)| *k2);
+                }
+            }
 
             if let Some(k) = draw_key {
-                if let Some(cached) = view.cache.get_mut(&k) {
-                    if cached.texture.is_none() {
-                        let rgba = if dark_pages {
-                            let mut buf = cached.rgba.clone();
-                            apply_dark_pages_to_rgba(&mut buf);
-                            buf
-                        } else if eye_care {
-                            let mut buf = cached.rgba.clone();
-                            apply_eye_care_to_rgba(&mut buf);
-                            buf
-                        } else {
-                            cached.rgba.clone()
-                        };
-                        let image = ColorImage::from_rgba_unmultiplied(
-                            [cached.width as usize, cached.height as usize],
-                            &rgba,
-                        );
-                        let tex = ui.ctx().load_texture(
-                            format!("page-{}-{}", k.page_index, k.scale_bucket),
-                            image,
-                            TextureOptions::LINEAR,
-                        );
-                        cached.texture = Some(tex);
+                let needs_upload = view.cache.get(&k).is_some_and(|c| c.texture.is_none());
+                if needs_upload && tex_uploads < MAX_TEXTURE_UPLOADS_PER_FRAME {
+                    if let Some(cached) = view.cache.get_mut(&k) {
+                        if cached.texture.is_none() {
+                            let rgba = if dark_pages {
+                                let mut buf = cached.rgba.clone();
+                                apply_dark_pages_to_rgba(&mut buf);
+                                buf
+                            } else if eye_care {
+                                let mut buf = cached.rgba.clone();
+                                apply_eye_care_to_rgba(&mut buf);
+                                buf
+                            } else {
+                                cached.rgba.clone()
+                            };
+                            let image = ColorImage::from_rgba_unmultiplied(
+                                [cached.width as usize, cached.height as usize],
+                                &rgba,
+                            );
+                            let tex = ui.ctx().load_texture(
+                                format!("page-{}-{}", k.page_index, k.scale_bucket),
+                                image,
+                                TextureOptions::LINEAR,
+                            );
+                            cached.texture = Some(tex);
+                            tex_uploads += 1;
+                        }
                     }
+                }
+                if let Some(cached) = view.cache.get(&k) {
                     if let Some(tex) = &cached.texture {
                         ui.painter().image(
                             tex.id(),
