@@ -3026,13 +3026,8 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
     if open_detail {
         view.stamp_detail_open = true;
     }
-    // ESC closes only the top-most modal (cert detail first).
+    // ESC closes the whole modal stack.
     let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-    if esc && view.stamp_detail_open {
-        view.stamp_detail_open = false;
-        view.cert_detail_selection = None;
-        return;
-    }
     if !open || esc {
         view.open_stamp = None;
         view.stamp_detail_open = false;
@@ -3078,17 +3073,18 @@ fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
         view.cert_detail_selection = None;
         return;
     }
-    // Deterministic stacking: stamp window < shield < cert window, re-applied
-    // every frame so reopening (including after ESC) cannot leave the detail
-    // window trapped under the info window.
+    // Deterministic stacking: doc/shield < info window < cert window,
+    // re-applied every frame so reopening (including after ESC) cannot
+    // leave the detail window trapped underneath and the dim only covers
+    // the document, never the info window itself.
     let raise = |ctx: &egui::Context, title: &str| {
         ctx.memory_mut(|m| {
             m.areas_mut()
                 .move_to_top(LayerId::new(egui::Order::Middle, egui::Id::new(title)));
         });
     };
-    raise(ctx, "证书信息");
     raise(ctx, "stamp_modal_shield");
+    raise(ctx, "证书信息");
     raise(ctx, "证书详情");
 }
 
@@ -3141,14 +3137,16 @@ fn render_selectable_text_view(ui: &mut egui::Ui, text: &str, id_src: &str, view
         ui.ctx().copy_text(selected);
     }
 
-    // Selection rects painted BEFORE the galley so text keeps its color.
-    // Same colors as the PDF page selection highlight.
+    // Selection rects painted AFTER the galley, exactly like the page
+    // selection: the translucent highlight also overlays the glyphs so the
+    // look matches the document view.
     let dark_mode = ui.visuals().dark_mode;
     let highlight = if dark_mode {
         Color32::from_rgba_unmultiplied(85, 90, 100, 115)
     } else {
         Color32::from_rgba_unmultiplied(168, 203, 255, 102)
     };
+    ui.painter().galley(rect.min, galley.clone(), text_color);
     if sel_anchor != sel_focus {
         let (start, end) = (sel_anchor.min(sel_focus), sel_anchor.max(sel_focus));
         let min = galley
@@ -3194,7 +3192,6 @@ fn render_selectable_text_view(ui: &mut egui::Ui, text: &str, id_src: &str, view
             ui.painter().rect_filled(r, 0.0, highlight);
         }
     }
-    ui.painter().galley(rect.min, galley, text_color);
 }
 
 fn format_cert_detail_for_display(text: &str) -> String {
