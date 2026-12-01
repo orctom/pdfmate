@@ -39,3 +39,16 @@ windows = { version = "0.58", features = [
 
 [dev-dependencies]
 tempfile = "3"
+
+[package.metadata.bundle]
+name = "PdfMate"
+identifier = "com.pdfmate.app"
+category = "public.app-category.productivity"
+short_description = "Cross-platform PDF reader"
+long_description = "A fast cross-platform PDF reader built with egui and MuPDF."
+
+[package.metadata.deb]
+maintainer = "PdfMate Maintainers <pdfmate@example.com>"
+section = "graphics"
+extended-description = "A fast cross-platform PDF reader built with egui and MuPDF."
+depends = "libgl1, libxkbcommon0, libwayland-client0, libx11-6"

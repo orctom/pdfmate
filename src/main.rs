@@ -1,3 +1,9 @@
+// Hide the console window on Windows release builds (GUI app packaging).
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 fn main() -> eframe::Result<()> {
     env_logger::init();
     let mut viewport = eframe::egui::ViewportBuilder::default();
