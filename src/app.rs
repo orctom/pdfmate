@@ -2939,17 +2939,45 @@ fn render_properties_modal(ctx: &egui::Context, view: &mut DocView) {
     }
 }
 
+/// Full-screen translucent shield behind a modal window: dims the app and
+/// blocks interactions with content behind; clicking it dismisses the modal.
+fn show_modal_shield(ctx: &egui::Context, id: &str) -> bool {
+    let mut clicked = false;
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.left_top())
+        .interactable(true)
+        .show(ctx, |ui| {
+            let resp = ui.allocate_rect(screen, egui::Sense::click());
+            ui.painter()
+                .rect_filled(screen, 0.0, Color32::from_black_alpha(96));
+            if resp.clicked() {
+                clicked = true;
+            }
+        });
+    clicked
+}
+
 fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
     let Some(stamp) = view.open_stamp.clone() else {
         return;
     };
+    if show_modal_shield(ctx, "stamp_modal_shield") {
+        view.open_stamp = None;
+        view.stamp_detail_open = false;
+        return;
+    }
     let mut open = true;
     let mut open_detail = false;
+    let screen = ctx.screen_rect();
     egui::Window::new("证书信息")
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        // No `.anchor`: anchored windows are re-positioned every frame and
+        // cannot be dragged by the title bar. Start centered instead.
+        .default_pos(screen.center() - egui::vec2(240.0, 160.0))
         .default_width(480.0)
         .show(ctx, |ui| {
             egui::Grid::new("stamp_info_grid")
@@ -3007,14 +3035,20 @@ fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
         view.stamp_detail_open = false;
         return;
     };
+    if show_modal_shield(ctx, "cert_detail_shield") {
+        view.stamp_detail_open = false;
+        return;
+    }
     let mut open = true;
+    let screen = ctx.screen_rect();
     egui::Window::new("证书详情")
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
         .default_width(760.0)
         .default_height(560.0)
-        .anchor(egui::Align2::CENTER_CENTER, [30.0, 30.0])
+        // No `.anchor` so the window can be dragged by its title bar.
+        .default_pos(screen.center() - egui::vec2(380.0, 280.0))
         .show(ctx, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
