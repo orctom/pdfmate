@@ -3010,8 +3010,12 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
         .resizable(false)
         // No `.anchor`: anchored windows are re-positioned every frame and
         // cannot be dragged by the title bar. Start centered instead.
-        .default_pos(screen.center() - egui::vec2(240.0, 160.0))
-        .default_width(480.0)
+        .default_pos(screen.center() - egui::vec2(280.0, 160.0))
+        // Fixed width, a bit wider than the expanded 查看证书 section needs,
+        // so unfolding never resizes the window.
+        .default_width(560.0)
+        .min_width(560.0)
+        .max_width(560.0)
         .show(ctx, |ui| {
             egui::Grid::new("stamp_info_grid")
                 .num_columns(2)
