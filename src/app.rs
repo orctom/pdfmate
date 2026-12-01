@@ -3046,7 +3046,7 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
                     ];
                     for (label, value) in rows {
                         ui.label(label);
-                        ui.add(egui::Label::new(value).wrap(true));
+                        ui.add(egui::Label::new(value).wrap(true).selectable(true));
                         ui.end_row();
                     }
                 });
