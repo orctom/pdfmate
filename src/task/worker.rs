@@ -40,11 +40,18 @@ struct ActiveSearch {
 fn worker_loop(cmd_rx: Receiver<Command>, event_tx: Sender<WorkerEvent>) {
     let mut doc: Option<PdfDoc> = None;
     let mut active_search: Option<ActiveSearch> = None;
+    let mut latest_request_id: u64 = 0;
     loop {
         while let Ok(cmd) = cmd_rx.try_recv() {
             let tx = event_tx.clone();
             let result = catch_unwind(AssertUnwindSafe(|| {
-                handle_command(cmd, &mut doc, &tx, &mut active_search)
+                handle_command(
+                    cmd,
+                    &mut doc,
+                    &tx,
+                    &mut active_search,
+                    &mut latest_request_id,
+                )
             }));
             match result {
                 Ok(LoopControl::Continue) => {}
@@ -113,7 +120,13 @@ fn worker_loop(cmd_rx: Receiver<Command>, event_tx: Sender<WorkerEvent>) {
             Ok(cmd) => {
                 let tx = event_tx.clone();
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    handle_command(cmd, &mut doc, &tx, &mut active_search)
+                    handle_command(
+                        cmd,
+                        &mut doc,
+                        &tx,
+                        &mut active_search,
+                        &mut latest_request_id,
+                    )
                 }));
                 match result {
                     Ok(LoopControl::Continue) => {}
@@ -140,6 +153,7 @@ fn handle_command(
     doc: &mut Option<PdfDoc>,
     event_tx: &Sender<WorkerEvent>,
     active_search: &mut Option<ActiveSearch>,
+    latest_request_id: &mut u64,
 ) -> LoopControl {
     match cmd {
         Command::Open { path, password } => {
@@ -204,6 +218,12 @@ fn handle_command(
             request_id,
             pixels_per_point,
         } => {
+            if request_id < *latest_request_id {
+                return LoopControl::Continue;
+            }
+            if request_id > *latest_request_id {
+                *latest_request_id = request_id;
+            }
             let Some(doc) = doc.as_ref() else {
                 let _ = event_tx.send(WorkerEvent::PageFailed {
                     key,

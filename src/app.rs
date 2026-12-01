@@ -3776,6 +3776,11 @@ fn render_doc_content(
         let target_bucket = view.render_zoom_bucket;
         let scroll_delta = ui.ctx().input(|i| i.smooth_scroll_delta.y.abs());
         let scrolling_fast = scroll_delta > 80.0;
+        let dispatch_bucket = if scrolling_fast {
+            ((target_bucket / 2) / 10 * 10).max(25)
+        } else {
+            target_bucket
+        };
         let dispatch_range = if scrolling_fast {
             visible_page_range(
                 &tops,
@@ -3806,7 +3811,7 @@ fn render_doc_content(
             }
             let key = RenderKey {
                 page_index,
-                scale_bucket: target_bucket,
+                scale_bucket: dispatch_bucket,
                 rotation_degrees: view.rotation_degrees,
             };
             if view.cache.contains(&key)
@@ -3829,6 +3834,52 @@ fn render_doc_content(
                 view.inflight.remove(&key);
                 fatal = Some("worker disconnected; please reopen the document".to_string());
                 break;
+            }
+        }
+
+        // Idle pre-render: fill spare slots with offscreen pages so later
+        // scrolling finds them cached. Foreground dispatch above has priority;
+        // zoom changes bump request_id so queued stale pre-renders are skipped.
+        if !zoom_settling && !scrolling_fast && fatal.is_none() {
+            let cur = view.current_page;
+            let mut bg: Vec<usize> = (0..view.page_count)
+                .filter(|&p| {
+                    let k = RenderKey {
+                        page_index: p,
+                        scale_bucket: target_bucket,
+                        rotation_degrees: view.rotation_degrees,
+                    };
+                    !view.cache.contains(&k)
+                        && !view.inflight.contains(&k)
+                        && !view.failed.contains(&k)
+                })
+                .collect();
+            bg.sort_by_key(|&p| (p as i32 - cur as i32).unsigned_abs());
+            for page_index in bg {
+                // Reserve one slot so foreground renders are never starved.
+                if view.inflight.len() >= MAX_INFLIGHT_RENDERS.saturating_sub(1) {
+                    break;
+                }
+                let key = RenderKey {
+                    page_index,
+                    scale_bucket: target_bucket,
+                    rotation_degrees: view.rotation_degrees,
+                };
+                view.inflight.insert(key);
+                if view
+                    .worker
+                    .cmd_tx
+                    .send(Command::Render {
+                        key,
+                        request_id: view.request_id,
+                        pixels_per_point: ui.ctx().pixels_per_point(),
+                    })
+                    .is_err()
+                {
+                    view.inflight.remove(&key);
+                    fatal = Some("worker disconnected; please reopen the document".to_string());
+                    break;
+                }
             }
         }
 
