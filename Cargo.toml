@@ -48,7 +48,7 @@ short_description = "Cross-platform PDF reader"
 long_description = "A fast cross-platform PDF reader built with egui and MuPDF."
 
 [package.metadata.deb]
-maintainer = "PdfMate Maintainers <pdfmate@example.com>"
+maintainer = "orctom <orctom@gmail.com>"
 section = "graphics"
 extended-description = "A fast cross-platform PDF reader built with egui and MuPDF."
 depends = "libgl1, libxkbcommon0, libwayland-client0, libx11-6"
