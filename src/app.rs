@@ -2803,14 +2803,8 @@ impl eframe::App for PdfMateApp {
                         });
                     }
                     TabState::Ready(view) => {
-                        doc_fatal = render_doc(
-                            ui,
-                            view,
-                            dark_pages,
-                            eye_care,
-                            active_id.unwrap_or(0),
-                            modal_open,
-                        );
+                        doc_fatal =
+                            render_doc(ui, view, dark_pages, eye_care, active_id.unwrap_or(0));
                         if let Some(msg) = view.status_notice.take() {
                             self.status_message = Some(msg);
                         }
@@ -3585,7 +3579,6 @@ fn render_doc(
     dark_pages: bool,
     eye_care: bool,
     tab_id: u64,
-    allow_idle_prerender: bool,
 ) -> Option<String> {
     let anchor = view.zoom_anchor.take();
     // The horizontal area is created directly on `ui`, so its state id is
@@ -3667,8 +3660,7 @@ fn render_doc(
                 .animated(false)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    fatal =
-                        render_doc_content(ui, view, dark_pages, eye_care, allow_idle_prerender);
+                    fatal = render_doc_content(ui, view, dark_pages, eye_care);
                 });
         });
     // Clamp horizontal scroll so the page edges stay within the viewport.
@@ -3695,7 +3687,6 @@ fn render_doc_content(
     view: &mut DocView,
     dark_pages: bool,
     eye_care: bool,
-    allow_idle_prerender: bool,
 ) -> Option<String> {
     let mut fatal: Option<String> = None;
     {
@@ -4190,7 +4181,6 @@ fn render_doc_content(
         // scrolling finds them cached. Foreground dispatch above has priority;
         // zoom changes bump request_id so queued stale pre-renders are skipped.
         let foreground_ready = !interacting
-            && allow_idle_prerender
             && fatal.is_none()
             && range.clone().all(|p| {
                 let k = RenderKey {
