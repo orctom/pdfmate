@@ -3129,27 +3129,47 @@ fn render_selectable_text_view(ui: &mut egui::Ui, text: &str, id_src: &str, view
     };
     if sel_anchor != sel_focus {
         let (start, end) = (sel_anchor.min(sel_focus), sel_anchor.max(sel_focus));
-        let mut band: Option<Rect> = None;
-        for c in start..end {
-            let r = galley.pos_from_ccursor(egui::text::CCursor {
-                index: c,
+        let min = galley
+            .from_ccursor(egui::text::CCursor {
+                index: start,
                 prefer_next_row: true,
-            });
-            let r = Rect::from_min_max(rect.min + r.min.to_vec2(), rect.min + r.max.to_vec2());
-            match band.as_mut() {
-                Some(last) if (last.max.y - r.min.y).abs() < 1.0 => {
-                    last.max.x = last.max.x.max(r.max.x);
-                }
-                _ => {
-                    if let Some(last) = band.take() {
-                        ui.painter().rect_filled(last, 0.0, highlight);
-                    }
-                    band = Some(r);
-                }
-            }
-        }
-        if let Some(last) = band {
-            ui.painter().rect_filled(last, 0.0, highlight);
+            })
+            .rcursor;
+        let max = galley
+            .from_ccursor(egui::text::CCursor {
+                index: end,
+                prefer_next_row: true,
+            })
+            .rcursor;
+        for ri in min.row..=max.row {
+            let Some(row) = galley.rows.get(ri) else {
+                continue;
+            };
+            let left = if ri == min.row {
+                row.x_offset(min.column)
+            } else {
+                row.rect.left()
+            };
+            let right = if ri == max.row {
+                let newline_size = if row.ends_with_newline {
+                    row.rect.height() / 2.0
+                } else {
+                    0.0
+                };
+                row.x_offset(max.column) + newline_size
+            } else {
+                let newline_size = if row.ends_with_newline {
+                    row.rect.height() / 2.0
+                } else {
+                    0.0
+                };
+                row.rect.right() + newline_size
+            };
+            let r = Rect::from_min_max(
+                rect.min + egui::vec2(left, row.min_y()),
+                rect.min + egui::vec2(right, row.max_y()),
+            );
+            ui.painter().rect_filled(r, 0.0, highlight);
         }
     }
     ui.painter().galley(rect.min, galley, text_color);
