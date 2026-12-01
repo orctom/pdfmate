@@ -2940,34 +2940,26 @@ fn render_properties_modal(ctx: &egui::Context, view: &mut DocView) {
 }
 
 /// Full-screen translucent shield behind a modal window: dims the app and
-/// blocks interactions with content behind; clicking it dismisses the modal.
-fn show_modal_shield(ctx: &egui::Context, id: &str) -> bool {
-    let mut clicked = false;
+/// blocks all interactions with content behind (clicks outside the modal
+/// are absorbed and do not close it).
+fn show_modal_shield(ctx: &egui::Context, id: &str) {
     let screen = ctx.screen_rect();
     egui::Area::new(egui::Id::new(id))
         .order(egui::Order::Middle)
         .fixed_pos(screen.left_top())
         .interactable(true)
         .show(ctx, |ui| {
-            let resp = ui.allocate_rect(screen, egui::Sense::click());
+            ui.allocate_rect(screen, egui::Sense::click());
             ui.painter()
                 .rect_filled(screen, 0.0, Color32::from_black_alpha(96));
-            if resp.clicked() {
-                clicked = true;
-            }
         });
-    clicked
 }
 
 fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
     let Some(stamp) = view.open_stamp.clone() else {
         return;
     };
-    if show_modal_shield(ctx, "stamp_modal_shield") {
-        view.open_stamp = None;
-        view.stamp_detail_open = false;
-        return;
-    }
+    show_modal_shield(ctx, "stamp_modal_shield");
     let mut open = true;
     let mut open_detail = false;
     let screen = ctx.screen_rect();
@@ -3035,10 +3027,7 @@ fn render_stamp_cert_detail(ctx: &egui::Context, view: &mut DocView) {
         view.stamp_detail_open = false;
         return;
     };
-    if show_modal_shield(ctx, "cert_detail_shield") {
-        view.stamp_detail_open = false;
-        return;
-    }
+    show_modal_shield(ctx, "cert_detail_shield");
     let mut open = true;
     let screen = ctx.screen_rect();
     egui::Window::new("证书详情")
