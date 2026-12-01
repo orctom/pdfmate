@@ -3829,7 +3829,7 @@ fn render_doc_content(
         let effective_dpr = dpr_bucket(effective_ppp);
         let full_dpr = dpr_bucket(full_ppp);
         for page_index in want {
-            if zoom_settling {
+            if zoom_settling || scrolling_fast {
                 break;
             }
             if view.inflight.len() >= MAX_INFLIGHT_RENDERS {
@@ -3867,7 +3867,19 @@ fn render_doc_content(
         // Idle pre-render: fill spare slots with offscreen pages so later
         // scrolling finds them cached. Foreground dispatch above has priority;
         // zoom changes bump request_id so queued stale pre-renders are skipped.
-        if !zoom_settling && !scrolling_fast && fatal.is_none() {
+        let foreground_ready = !zoom_settling
+            && !scrolling_fast
+            && fatal.is_none()
+            && range.clone().all(|p| {
+                let k = RenderKey {
+                    page_index: p,
+                    scale_bucket: target_bucket,
+                    rotation_degrees: view.rotation_degrees,
+                    dpr_bucket: full_dpr,
+                };
+                view.cache.contains(&k) || view.inflight.contains(&k) || view.failed.contains(&k)
+            });
+        if foreground_ready {
             let cur = view.current_page;
             let mut bg: Vec<usize> = (0..view.page_count)
                 .filter(|&p| {
