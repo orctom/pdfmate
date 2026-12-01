@@ -21,7 +21,7 @@ use crate::ui::viewport::visible_page_range;
 
 const PAGE_GAP_PT: f32 = 12.0;
 const PREFETCH_PAGES: usize = 2;
-const DEFAULT_CACHE_BYTES: usize = 256 * 1024 * 1024;
+const DEFAULT_CACHE_BYTES: usize = 512 * 1024 * 1024;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 5.0;
 const ZOOM_STEP: f32 = 0.1;
@@ -837,6 +837,12 @@ impl PdfMateApp {
     }
 
     fn poll_worker(&mut self, ctx: &egui::Context) {
+        // Pre-create GPU textures for freshly rendered pages so later fast
+        // scrolling finds them ready even though uploads are deferred while
+        // interacting. Capped per frame to avoid upload spikes.
+        let dark_pages = self.last_dark_pages_effective.unwrap_or(false);
+        let eye_care = self.last_eye_care_effective.unwrap_or(false);
+        let mut textures_created = 0usize;
         let mut idx = 0;
         while idx < self.tabs.len() {
             let tab_id = self.tabs[idx].id;
@@ -1046,12 +1052,18 @@ impl PdfMateApp {
                                     }
                                     view.failed.remove(&key);
                                     let bytes = page.rgba.len();
-                                    let cached = CachedBitmap {
+                                    let mut cached = CachedBitmap {
                                         rgba: page.rgba,
                                         width: page.width,
                                         height: page.height,
                                         texture: None,
                                     };
+                                    if textures_created < 4 {
+                                        cached.texture = Some(make_page_texture(
+                                            ctx, key, &cached, dark_pages, eye_care,
+                                        ));
+                                        textures_created += 1;
+                                    }
                                     let evicted = view.cache.put(key, cached, bytes);
                                     for (_, mut _ev) in evicted {
                                         _ev.texture = None;
@@ -3573,6 +3585,33 @@ fn render_toc_node(
     }
 }
 
+/// Create the GPU texture for a cached page bitmap, applying the current
+/// theme transform (dark pages / eye care) to the RGBA first.
+fn make_page_texture(
+    ctx: &egui::Context,
+    key: RenderKey,
+    cached: &CachedBitmap,
+    dark_pages: bool,
+    eye_care: bool,
+) -> TextureHandle {
+    let mut rgba = cached.rgba.clone();
+    if dark_pages {
+        apply_dark_pages_to_rgba(&mut rgba);
+    } else if eye_care {
+        apply_eye_care_to_rgba(&mut rgba);
+    }
+    let image =
+        ColorImage::from_rgba_unmultiplied([cached.width as usize, cached.height as usize], &rgba);
+    ctx.load_texture(
+        format!(
+            "page-{}-{}-{}-{}",
+            key.page_index, key.scale_bucket, key.rotation_degrees, key.dpr_bucket
+        ),
+        image,
+        TextureOptions::LINEAR,
+    )
+}
+
 fn render_doc(
     ui: &mut egui::Ui,
     view: &mut DocView,
@@ -4296,27 +4335,8 @@ fn render_doc_content(
                 if needs_upload && tex_uploads < max_tex_uploads {
                     if let Some(cached) = view.cache.get_mut(&k) {
                         if cached.texture.is_none() {
-                            let rgba = if dark_pages {
-                                let mut buf = cached.rgba.clone();
-                                apply_dark_pages_to_rgba(&mut buf);
-                                buf
-                            } else if eye_care {
-                                let mut buf = cached.rgba.clone();
-                                apply_eye_care_to_rgba(&mut buf);
-                                buf
-                            } else {
-                                cached.rgba.clone()
-                            };
-                            let image = ColorImage::from_rgba_unmultiplied(
-                                [cached.width as usize, cached.height as usize],
-                                &rgba,
-                            );
-                            let tex = ui.ctx().load_texture(
-                                format!("page-{}-{}", k.page_index, k.scale_bucket),
-                                image,
-                                TextureOptions::LINEAR,
-                            );
-                            cached.texture = Some(tex);
+                            cached.texture =
+                                Some(make_page_texture(ui.ctx(), k, cached, dark_pages, eye_care));
                             tex_uploads += 1;
                         }
                     }
