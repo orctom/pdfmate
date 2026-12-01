@@ -7,6 +7,7 @@ pub struct RenderKey {
     pub page_index: usize,
     pub scale_bucket: u32,
     pub rotation_degrees: i32,
+    pub dpr_bucket: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

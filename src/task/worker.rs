@@ -1,4 +1,5 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -11,21 +12,25 @@ pub struct WorkerHandle {
     pub cmd_tx: Sender<Command>,
     pub event_rx: Receiver<WorkerEvent>,
     pub join: Option<thread::JoinHandle<()>>,
+    pub render_abort: Arc<Mutex<usize>>,
 }
 
 pub fn spawn_worker() -> WorkerHandle {
     let (cmd_tx, cmd_rx) = unbounded::<Command>();
     let (event_tx, event_rx) = unbounded::<WorkerEvent>();
+    let render_abort = Arc::new(Mutex::new(0usize));
+    let render_abort_thread = render_abort.clone();
 
     let join = thread::Builder::new()
         .name("pdfmate-worker".to_string())
-        .spawn(move || worker_loop(cmd_rx, event_tx))
+        .spawn(move || worker_loop(cmd_rx, event_tx, render_abort_thread))
         .expect("failed to spawn worker thread");
 
     WorkerHandle {
         cmd_tx,
         event_rx,
         join: Some(join),
+        render_abort,
     }
 }
 
@@ -37,13 +42,18 @@ struct ActiveSearch {
     truncated: bool,
 }
 
-fn worker_loop(cmd_rx: Receiver<Command>, event_tx: Sender<WorkerEvent>) {
+fn worker_loop(
+    cmd_rx: Receiver<Command>,
+    event_tx: Sender<WorkerEvent>,
+    render_abort: Arc<Mutex<usize>>,
+) {
     let mut doc: Option<PdfDoc> = None;
     let mut active_search: Option<ActiveSearch> = None;
     let mut latest_request_id: u64 = 0;
     loop {
         while let Ok(cmd) = cmd_rx.try_recv() {
             let tx = event_tx.clone();
+            let abort = render_abort.clone();
             let result = catch_unwind(AssertUnwindSafe(|| {
                 handle_command(
                     cmd,
@@ -51,6 +61,7 @@ fn worker_loop(cmd_rx: Receiver<Command>, event_tx: Sender<WorkerEvent>) {
                     &tx,
                     &mut active_search,
                     &mut latest_request_id,
+                    &abort,
                 )
             }));
             match result {
@@ -119,6 +130,7 @@ fn worker_loop(cmd_rx: Receiver<Command>, event_tx: Sender<WorkerEvent>) {
         match cmd_rx.recv_timeout(Duration::from_millis(16)) {
             Ok(cmd) => {
                 let tx = event_tx.clone();
+                let abort = render_abort.clone();
                 let result = catch_unwind(AssertUnwindSafe(|| {
                     handle_command(
                         cmd,
@@ -126,6 +138,7 @@ fn worker_loop(cmd_rx: Receiver<Command>, event_tx: Sender<WorkerEvent>) {
                         &tx,
                         &mut active_search,
                         &mut latest_request_id,
+                        &abort,
                     )
                 }));
                 match result {
@@ -154,6 +167,7 @@ fn handle_command(
     event_tx: &Sender<WorkerEvent>,
     active_search: &mut Option<ActiveSearch>,
     latest_request_id: &mut u64,
+    render_abort: &Arc<Mutex<usize>>,
 ) -> LoopControl {
     match cmd {
         Command::Open { path, password } => {
@@ -241,6 +255,7 @@ fn handle_command(
                 key.scale_bucket,
                 pixels_per_point,
                 key.rotation_degrees,
+                Some(render_abort.as_ref()),
             ) {
                 Ok(page) => {
                     let _ = event_tx.send(WorkerEvent::PageReady { page, request_id });
@@ -449,6 +464,7 @@ mod tests {
                     page_index: 0,
                     scale_bucket: 100,
                     rotation_degrees: 0,
+                    dpr_bucket: 100,
                 },
                 request_id: 1,
                 pixels_per_point: 1.0,
@@ -595,6 +611,7 @@ mod tests {
                     page_index: 0,
                     scale_bucket: 100,
                     rotation_degrees: 0,
+                    dpr_bucket: 100,
                 },
                 request_id: 99,
                 pixels_per_point: 1.0,

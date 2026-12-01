@@ -92,6 +92,7 @@ impl PdfDoc {
         scale_bucket: u32,
         pixels_per_point: f32,
         rotation_degrees: i32,
+        render_abort: Option<&std::sync::Mutex<usize>>,
     ) -> Result<RenderedPage, EngineError> {
         if index >= self.page_count {
             return Err(EngineError::PageOutOfRange {
@@ -148,20 +149,67 @@ impl PdfDoc {
         ctm = ctm * Matrix::new_scale(scale, scale);
 
         let cs = Colorspace::device_rgb();
-        let pixmap =
-            page.to_pixmap(&ctm, &cs, false, true)
+        let mut pixmap = mupdf::Pixmap::new_with_w_h(&cs, width_px as i32, height_px as i32, false)
+            .map_err(|e| EngineError::RenderFailed {
+                page: index,
+                message: e.to_string(),
+            })?;
+        pixmap
+            .clear_with(0xff)
+            .map_err(|e| EngineError::RenderFailed {
+                page: index,
+                message: e.to_string(),
+            })?;
+        let device =
+            mupdf::Device::from_pixmap(&pixmap).map_err(|e| EngineError::RenderFailed {
+                page: index,
+                message: e.to_string(),
+            })?;
+        let render_result = if let Some(abort) = render_abort {
+            #[repr(C)]
+            struct CookieMirror {
+                inner: *mut mupdf_sys::fz_cookie,
+            }
+            let cookie = mupdf::Cookie::new().map_err(|e| EngineError::RenderFailed {
+                page: index,
+                message: e.to_string(),
+            })?;
+            let ptr = unsafe {
+                let m: &CookieMirror = &*(&cookie as *const mupdf::Cookie as *const CookieMirror);
+                m.inner as usize
+            };
+            if let Ok(mut g) = abort.lock() {
+                *g = ptr;
+            }
+            let res = page.run_with_cookie(&device, &ctm, &cookie).map_err(|e| {
+                EngineError::RenderFailed {
+                    page: index,
+                    message: e.to_string(),
+                }
+            });
+            if let Ok(mut g) = abort.lock() {
+                *g = 0;
+            }
+            res
+        } else {
+            page.run(&device, &ctm)
                 .map_err(|e| EngineError::RenderFailed {
                     page: index,
                     message: e.to_string(),
-                })?;
+                })
+        };
+        drop(device);
+        render_result?;
 
         let rgba = pixmap_to_rgba(&pixmap);
         let width = pixmap.width();
         let height = pixmap.height();
 
+        let dpr_bucket = (pixels_per_point * 100.0).round().clamp(10.0, 400.0) as u32;
         Ok(RenderedPage {
             page_index: index,
             scale_bucket,
+            dpr_bucket,
             width,
             height,
             rgba,

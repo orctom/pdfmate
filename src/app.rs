@@ -945,6 +945,7 @@ impl PdfMateApp {
                                             page_index,
                                             scale_bucket: view.render_zoom_bucket,
                                             rotation_degrees: view.rotation_degrees,
+                                            dpr_bucket: dpr_bucket(ctx.pixels_per_point()),
                                         });
                                     }
                                     // move worker into view
@@ -1016,6 +1017,7 @@ impl PdfMateApp {
                                         page_index: page.page_index,
                                         scale_bucket: page.scale_bucket,
                                         rotation_degrees: view.rotation_degrees,
+                                        dpr_bucket: page.dpr_bucket,
                                     };
                                     view.inflight.remove(&key);
                                     if !is_current(request_id, view.request_id) {
@@ -1224,6 +1226,21 @@ impl PdfMateApp {
 
 fn scale_bucket_for_zoom(zoom: f32) -> u32 {
     ((zoom * 10.0).round() as u32) * 10
+}
+
+fn dpr_bucket(pixels_per_point: f32) -> u32 {
+    (pixels_per_point * 100.0).round().clamp(10.0, 400.0) as u32
+}
+
+fn abort_current_render(worker: &WorkerHandle) {
+    if let Ok(g) = worker.render_abort.lock() {
+        let ptr = *g;
+        if ptr != 0 {
+            unsafe {
+                (*(ptr as *mut mupdf_sys::fz_cookie)).abort = 1;
+            }
+        }
+    }
 }
 
 fn effective_page_dim(w: f32, h: f32, rotation_degrees: i32) -> (f32, f32) {
@@ -2480,6 +2497,7 @@ impl eframe::App for PdfMateApp {
         }
         if rotate_cw {
             if let Some(view) = self.active_doc_mut() {
+                abort_current_render(&view.worker);
                 view.rotation_degrees = (view.rotation_degrees + 90) % 360;
                 view.cache = BitmapLruCache::new(DEFAULT_CACHE_BYTES);
                 view.inflight.clear();
@@ -3802,6 +3820,14 @@ fn render_doc_content(
         });
 
         let zoom_settling = view.pending_zoom.is_some();
+        let full_ppp = ui.ctx().pixels_per_point();
+        let effective_ppp = if scrolling_fast {
+            1.0f32.min(full_ppp)
+        } else {
+            full_ppp
+        };
+        let effective_dpr = dpr_bucket(effective_ppp);
+        let full_dpr = dpr_bucket(full_ppp);
         for page_index in want {
             if zoom_settling {
                 break;
@@ -3813,6 +3839,7 @@ fn render_doc_content(
                 page_index,
                 scale_bucket: dispatch_bucket,
                 rotation_degrees: view.rotation_degrees,
+                dpr_bucket: effective_dpr,
             };
             if view.cache.contains(&key)
                 || view.inflight.contains(&key)
@@ -3827,7 +3854,7 @@ fn render_doc_content(
                 .send(Command::Render {
                     key,
                     request_id: view.request_id,
-                    pixels_per_point: ui.ctx().pixels_per_point(),
+                    pixels_per_point: effective_ppp,
                 })
                 .is_err()
             {
@@ -3848,6 +3875,7 @@ fn render_doc_content(
                         page_index: p,
                         scale_bucket: target_bucket,
                         rotation_degrees: view.rotation_degrees,
+                        dpr_bucket: full_dpr,
                     };
                     !view.cache.contains(&k)
                         && !view.inflight.contains(&k)
@@ -3864,6 +3892,7 @@ fn render_doc_content(
                     page_index,
                     scale_bucket: target_bucket,
                     rotation_degrees: view.rotation_degrees,
+                    dpr_bucket: full_dpr,
                 };
                 view.inflight.insert(key);
                 if view
@@ -3872,7 +3901,7 @@ fn render_doc_content(
                     .send(Command::Render {
                         key,
                         request_id: view.request_id,
-                        pixels_per_point: ui.ctx().pixels_per_point(),
+                        pixels_per_point: full_ppp,
                     })
                     .is_err()
                 {
@@ -3895,6 +3924,7 @@ fn render_doc_content(
                 page_index,
                 scale_bucket: target_bucket,
                 rotation_degrees: view.rotation_degrees,
+                dpr_bucket: full_dpr,
             };
             let (upw, uph) = view.page_sizes_pt[page_index];
             let (ew_pt, _eh_pt) = effective_page_dim(upw, uph, view.rotation_degrees);
@@ -3911,7 +3941,12 @@ fn render_doc_content(
                 view.cache
                     .iter()
                     .filter(|(k, _)| k.page_index == page_index)
-                    .min_by_key(|(k, _)| (k.scale_bucket as i32 - target_bucket as i32).abs())
+                    .min_by_key(|(k, _)| {
+                        (
+                            (k.scale_bucket as i32 - target_bucket as i32).abs(),
+                            (k.dpr_bucket as i32 - full_dpr as i32).abs(),
+                        )
+                    })
                     .map(|(k, _)| *k)
             };
             if let Some(k) = draw_key {
@@ -3922,7 +3957,12 @@ fn render_doc_content(
                         .cache
                         .iter()
                         .filter(|(k2, c)| k2.page_index == page_index && c.texture.is_some())
-                        .min_by_key(|(k2, _)| (k2.scale_bucket as i32 - target_bucket as i32).abs())
+                        .min_by_key(|(k2, _)| {
+                            (
+                                (k2.scale_bucket as i32 - target_bucket as i32).abs(),
+                                (k2.dpr_bucket as i32 - full_dpr as i32).abs(),
+                            )
+                        })
                         .map(|(k2, _)| *k2);
                 }
             }
@@ -4203,6 +4243,7 @@ impl PdfMateApp {
                 if at.elapsed() >= Duration::from_millis(ZOOM_DEBOUNCE_MS) {
                     let new_bucket = scale_bucket_for_zoom(z);
                     if new_bucket != view.render_zoom_bucket {
+                        abort_current_render(&view.worker);
                         view.render_zoom_bucket = new_bucket;
                         view.request_id += 1;
                         view.inflight.clear();
