@@ -3160,6 +3160,22 @@ fn render_doc(
                     fatal = render_doc_content(ui, view, dark_pages, eye_care);
                 });
         });
+    // Clamp horizontal scroll so the page edges stay within the viewport.
+    let max_page_w = view
+        .page_sizes_pt
+        .iter()
+        .map(|(w, _)| w * view.zoom)
+        .fold(0.0f32, f32::max);
+    let viewport_w = ui.clip_rect().width();
+    let h_id = ui.make_persistent_id(egui::Id::new(("doc_scroll_h", tab_id)));
+    if let Some(mut h_state) = egui::scroll_area::State::load(ui.ctx(), h_id) {
+        let max_x = (max_page_w - viewport_w).max(0.0);
+        let clamped = h_state.offset.x.clamp(0.0, max_x);
+        if (clamped - h_state.offset.x).abs() > 0.5 {
+            h_state.offset.x = clamped;
+            h_state.store(ui.ctx(), h_id);
+        }
+    }
     fatal
 }
 
@@ -3179,7 +3195,8 @@ fn render_doc_content(
         let total_h = total_height(&page_heights_screen, page_gap);
 
         // Grow the content beyond the viewport only when pages actually
-        // overflow, so nothing scrolls horizontally when pages fit.
+        // overflow, so nothing scrolls horizontally when pages fit. When
+        // overflowing, clamp to page width so you can't scroll past page edges.
         let max_page_w = view
             .page_sizes_pt
             .iter()
@@ -3187,7 +3204,7 @@ fn render_doc_content(
             .fold(0.0f32, f32::max);
         let avail_w = ui.available_width();
         let content_w = if max_page_w > avail_w {
-            max_page_w + 40.0
+            max_page_w
         } else {
             avail_w
         };
