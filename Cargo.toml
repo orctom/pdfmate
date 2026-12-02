@@ -4,10 +4,19 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-eframe = { version = "0.27", default-features = true }
-egui = "0.27"
-egui_glow = "0.27"
-rfd = "0.14"
+eframe = { version = "0.38", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "links",
+    "system_fonts",
+    "wayland",
+    "x11",
+] }
+egui = "0.38"
+egui_glow = "0.38"
+rfd = "0.18"
 crossbeam-channel = "0.5"
 thiserror = "1"
 log = "0.4"
@@ -26,7 +35,7 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSURL"] }
 objc2-app-kit = { version = "0.3", features = ["NSPrintInfo", "NSPrintOperation", "NSRunningApplication"] }
 objc2-pdf-kit = { version = "0.3", features = ["PDFDocument"] }
-muda = "0.14"
+muda = "0.22"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.58", features = [

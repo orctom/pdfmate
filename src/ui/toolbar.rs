@@ -68,11 +68,10 @@ pub fn show_bottom_bar(
             ThemePreference::Dark => Icon::Moon,
             ThemePreference::EyeCare => Icon::Eye,
         };
-        let popup_id = ui.id().with("theme_dropdown_popup");
-        let is_open = ui.memory(|mem| mem.is_popup_open(popup_id));
-
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(124.0, 26.0), egui::Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::Default);
+        let popup_id = egui::Popup::default_response_id(&resp);
+        let is_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
         let interact = ui.style().interact(&resp);
         let bg = if is_open {
             ui.visuals().widgets.open.bg_fill
@@ -106,11 +105,8 @@ pub fn show_bottom_bar(
             egui::vec2(10.0, 10.0),
         );
         icons::draw(ui.painter(), Icon::ChevronDown, chevron_rect, color);
-        if resp.clicked() {
-            ui.memory_mut(|mem| mem.toggle_popup(popup_id));
-        }
 
-        egui::popup_above_or_below_widget(ui, popup_id, &resp, egui::AboveOrBelow::Below, |ui| {
+        egui::Popup::menu(&resp).show(|ui| {
             let frame_margin = egui::Frame::popup(ui.style()).total_margin();
             let row_w = 184.0 - frame_margin.sum().x;
             for (label, pref, icon) in [
@@ -157,7 +153,7 @@ pub fn show_bottom_bar(
                 );
                 if resp.clicked() {
                     action.theme_selected = Some(pref);
-                    ui.memory_mut(|mem| mem.close_popup());
+                    ui.close();
                 }
             }
         });
@@ -213,7 +209,7 @@ pub fn show_bottom_bar(
 
     // Center page controls. Use an Area anchored at the exact bar center so the
     // group width can change without shifting away from the center line.
-    egui::Area::new(egui::Id::new("status_page_nav"))
+    egui::Area::new(egui::Id::unique("status_page_nav"))
         .order(egui::Order::Middle)
         .fixed_pos(bar_rect.center())
         .pivot(egui::Align2::CENTER_CENTER)
@@ -232,7 +228,7 @@ pub fn show_bottom_bar(
                         .add(
                             egui::TextEdit::singleline(page_input)
                                 .desired_width(56.0)
-                                .horizontal_align(egui::Align::Center),
+                                .align(egui::Align2::CENTER_CENTER),
                         )
                         .on_hover_cursor(egui::CursorIcon::Text);
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {

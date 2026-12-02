@@ -15,13 +15,12 @@ fn main() -> eframe::Result<()> {
             .with_title_shown(false);
     }
     let options = eframe::NativeOptions {
-        follow_system_theme: false,
         viewport,
         ..Default::default()
     };
     eframe::run_native(
         "PdfMate",
         options,
-        Box::new(|cc| Box::new(pdfmate::app::PdfMateApp::new(cc))),
+        Box::new(|cc| Ok(Box::new(pdfmate::app::PdfMateApp::new(cc)))),
     )
 }

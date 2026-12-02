@@ -35,10 +35,7 @@ impl NativeMenu {
         let open_item = MenuItem::new(
             "打开...",
             true,
-            Some(Accelerator::new(
-                Some(CMD_OR_CTRL),
-                muda::accelerator::Code::KeyO,
-            )),
+            Some(Accelerator::new(CMD_OR_CTRL, muda::accelerator::Code::KeyO)),
         );
         actions.insert(open_item.id().clone(), NativeMenuAction::Open);
         file_menu.append(&open_item).map_err(|e| e.to_string())?;
@@ -56,10 +53,7 @@ impl NativeMenu {
         let print_item = MenuItem::new(
             "打印...",
             true,
-            Some(Accelerator::new(
-                Some(CMD_OR_CTRL),
-                muda::accelerator::Code::KeyP,
-            )),
+            Some(Accelerator::new(CMD_OR_CTRL, muda::accelerator::Code::KeyP)),
         );
         actions.insert(print_item.id().clone(), NativeMenuAction::Print);
         file_menu.append(&print_item).map_err(|e| e.to_string())?;
@@ -67,10 +61,7 @@ impl NativeMenu {
         let props_item = MenuItem::new(
             "属性...",
             true,
-            Some(Accelerator::new(
-                Some(CMD_OR_CTRL),
-                muda::accelerator::Code::KeyI,
-            )),
+            Some(Accelerator::new(CMD_OR_CTRL, muda::accelerator::Code::KeyI)),
         );
         actions.insert(props_item.id().clone(), NativeMenuAction::Properties);
         file_menu.append(&props_item).map_err(|e| e.to_string())?;
@@ -78,10 +69,7 @@ impl NativeMenu {
         let close_item = MenuItem::new(
             "关闭标签页",
             true,
-            Some(Accelerator::new(
-                Some(CMD_OR_CTRL),
-                muda::accelerator::Code::KeyW,
-            )),
+            Some(Accelerator::new(CMD_OR_CTRL, muda::accelerator::Code::KeyW)),
         );
         actions.insert(close_item.id().clone(), NativeMenuAction::CloseTab);
         file_menu.append(&close_item).map_err(|e| e.to_string())?;
@@ -93,10 +81,7 @@ impl NativeMenu {
         let quit_item = MenuItem::new(
             "退出 PdfMate",
             true,
-            Some(Accelerator::new(
-                Some(CMD_OR_CTRL),
-                muda::accelerator::Code::KeyQ,
-            )),
+            Some(Accelerator::new(CMD_OR_CTRL, muda::accelerator::Code::KeyQ)),
         );
         actions.insert(quit_item.id().clone(), NativeMenuAction::Quit);
         file_menu.append(&quit_item).map_err(|e| e.to_string())?;

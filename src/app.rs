@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{
@@ -583,9 +584,10 @@ fn install_cjk_fonts(ctx: &egui::Context) {
         return;
     };
     let mut fonts = egui::FontDefinitions::default();
-    fonts
-        .font_data
-        .insert("cjk_fallback".to_owned(), egui::FontData::from_owned(data));
+    fonts.font_data.insert(
+        "cjk_fallback".to_owned(),
+        Arc::new(egui::FontData::from_owned(data)),
+    );
     if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
         family.push("cjk_fallback".to_owned());
     }
@@ -620,11 +622,7 @@ impl PdfMateApp {
             .as_ref()
             .map(|p| load_state(p))
             .unwrap_or_default();
-        apply_theme_preference(
-            &cc.egui_ctx,
-            app_state.theme,
-            cc.integration_info.system_theme,
-        );
+        apply_theme_preference(&cc.egui_ctx, app_state.theme, cc.egui_ctx.system_theme());
         let (tabs, active_idx) =
             restored_tabs(&app_state.open_tabs, app_state.active_tab_path.as_deref());
         let active_tab_id = active_idx.and_then(|i| tabs.get(i).map(|t| t.id));
@@ -948,7 +946,7 @@ impl PdfMateApp {
                                             .map(|(w, _)| *w)
                                             .unwrap_or(612.0)
                                             .max(1.0);
-                                        let screen_w = ctx.screen_rect().width();
+                                        let screen_w = ctx.content_rect().width();
                                         let sidebar_w = if view.toc_visible { 344.0 } else { 44.0 };
                                         let avail_w = (screen_w - sidebar_w).max(200.0);
                                         let fit =
@@ -1829,15 +1827,15 @@ mod tests {
     fn effective_dark_mode_respects_preference() {
         assert!(effective_dark_mode(
             ThemePreference::Dark,
-            Some(eframe::Theme::Light)
+            Some(egui::Theme::Light)
         ));
         assert!(!effective_dark_mode(
             ThemePreference::Light,
-            Some(eframe::Theme::Dark)
+            Some(egui::Theme::Dark)
         ));
         assert!(!effective_dark_mode(
             ThemePreference::EyeCare,
-            Some(eframe::Theme::Dark)
+            Some(egui::Theme::Dark)
         ));
     }
 
@@ -1845,15 +1843,15 @@ mod tests {
     fn effective_dark_pages_follows_theme() {
         assert!(effective_dark_pages(
             ThemePreference::Dark,
-            Some(eframe::Theme::Light)
+            Some(egui::Theme::Light)
         ));
         assert!(!effective_dark_pages(
             ThemePreference::Light,
-            Some(eframe::Theme::Dark)
+            Some(egui::Theme::Dark)
         ));
         assert!(!effective_dark_pages(
             ThemePreference::EyeCare,
-            Some(eframe::Theme::Light)
+            Some(egui::Theme::Light)
         ));
     }
 
@@ -1944,7 +1942,8 @@ impl eframe::App for PdfMateApp {
         self.persist_tabs_state();
     }
 
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         if !self.initial_viewport_set {
             let monitor = ctx.input(|i| i.viewport().monitor_size);
             if let Some(m) = monitor {
@@ -1958,8 +1957,8 @@ impl eframe::App for PdfMateApp {
             }
         }
         // Poll events
-        self.poll_worker(ctx);
-        apply_theme_preference(ctx, self.app_state.theme, frame.info().system_theme);
+        self.poll_worker(&ctx);
+        apply_theme_preference(&ctx, self.app_state.theme, ctx.system_theme());
         if let Some(rx) = &self.print_result_rx {
             match rx.try_recv() {
                 Ok(result) => {
@@ -2054,8 +2053,8 @@ impl eframe::App for PdfMateApp {
             }
         };
         if show_in_app_menu {
-            egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
-                egui::menu::bar(ui, |ui| {
+            egui::Panel::top("menu_bar").show(ui, |ui| {
+                egui::MenuBar::new().ui(ui, |ui| {
                     ui.menu_button("文件", |ui| {
                         if ui
                             .add(egui::Button::new("打开..."))
@@ -2063,7 +2062,7 @@ impl eframe::App for PdfMateApp {
                             .clicked()
                         {
                             open_clicked = true;
-                            ui.close_menu();
+                            ui.close();
                         }
                         ui.menu_button("最近文件", |ui| {
                             if recent_files.is_empty() {
@@ -2086,7 +2085,7 @@ impl eframe::App for PdfMateApp {
                                         .clicked()
                                     {
                                         open_recent = Some(path.clone());
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                 }
                                 ui.separator();
@@ -2096,7 +2095,7 @@ impl eframe::App for PdfMateApp {
                                     .clicked()
                                 {
                                     remove_missing_recent = true;
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 if ui
                                     .add(egui::Button::new("清空最近文件"))
@@ -2104,7 +2103,7 @@ impl eframe::App for PdfMateApp {
                                     .clicked()
                                 {
                                     clear_recent = true;
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             }
                         });
@@ -2119,7 +2118,7 @@ impl eframe::App for PdfMateApp {
                             .clicked()
                         {
                             print_clicked = true;
-                            ui.close_menu();
+                            ui.close();
                         }
                         if ui
                             .add_enabled(has_doc, egui::Button::new("属性..."))
@@ -2127,7 +2126,7 @@ impl eframe::App for PdfMateApp {
                             .clicked()
                         {
                             properties_clicked = true;
-                            ui.close_menu();
+                            ui.close();
                         }
                         let has_tab = self.active_tab_id.is_some();
                         if ui
@@ -2138,7 +2137,7 @@ impl eframe::App for PdfMateApp {
                             if let Some(id) = self.active_tab_id {
                                 close_tab_id = Some(id);
                             }
-                            ui.close_menu();
+                            ui.close();
                         }
                         ui.separator();
                         if ui
@@ -2147,7 +2146,7 @@ impl eframe::App for PdfMateApp {
                             .clicked()
                         {
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                            ui.close_menu();
+                            ui.close();
                         }
                     })
                     .response
@@ -2158,19 +2157,19 @@ impl eframe::App for PdfMateApp {
         }
 
         {
-            egui::TopBottomPanel::top("tab_bar")
+            egui::Panel::top("tab_bar")
                 .frame(
-                    egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin {
-                        left: if cfg!(target_os = "macos") { 72.0 } else { 8.0 },
-                        right: 8.0,
-                        top: 6.0,
-                        bottom: 6.0,
+                    egui::Frame::side_top_panel(&ctx.global_style()).inner_margin(egui::Margin {
+                        left: if cfg!(target_os = "macos") { 72 } else { 8 },
+                        right: 8,
+                        top: 6,
+                        bottom: 6,
                     }),
                 )
-                .show(ctx, |ui| {
+                .show(ui, |ui| {
                     let bar_resp = ui.interact(
                         ui.max_rect(),
-                        ui.id().with("tab_bar_drag"),
+                        ui.scope_id().with("tab_bar_drag"),
                         egui::Sense::click_and_drag(),
                     );
                     if bar_resp.drag_started() {
@@ -2234,7 +2233,7 @@ impl eframe::App for PdfMateApp {
                                 );
                                 let chip = ui.interact(
                                     click_rect,
-                                    ui.id().with(("tab_chip", id)),
+                                    ui.scope_id().with(("tab_chip", id)),
                                     egui::Sense::click(),
                                 );
                                 let chip_fill = if active {
@@ -2260,7 +2259,7 @@ impl eframe::App for PdfMateApp {
                 });
         }
 
-        egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
+        egui::Panel::bottom("status_bar").show(ui, |ui| {
             let mut dummy_page_input = String::new();
             let theme = self.app_state.theme;
             let action = match self.active_tab_mut().map(|t| &mut t.state) {
@@ -2312,7 +2311,7 @@ impl eframe::App for PdfMateApp {
             }
             if let Some(pref) = theme_selected {
                 self.app_state.theme = pref;
-                apply_theme_preference(ctx, pref, frame.info().system_theme);
+                apply_theme_preference(&ctx, pref, ctx.system_theme());
                 self.persist_app_state();
             }
             if let Some(msg) = &self.status_message {
@@ -2365,7 +2364,7 @@ impl eframe::App for PdfMateApp {
                 TabShortcut::None
             }
         });
-        let typing = ctx.wants_keyboard_input();
+        let typing = ctx.egui_wants_keyboard_input();
         match tab_shortcut {
             TabShortcut::None => {}
             TabShortcut::Index(index) => self.switch_tab_index(index),
@@ -2392,7 +2391,7 @@ impl eframe::App for PdfMateApp {
             (i.modifiers.command && i.key_pressed(egui::Key::C))
                 || i.events.iter().any(|e| matches!(e, egui::Event::Copy))
         });
-        if copy_pressed && !ctx.wants_keyboard_input() {
+        if copy_pressed && !ctx.egui_wants_keyboard_input() {
             if let Some(TabState::Ready(view)) = self.active_tab().map(|t| &t.state) {
                 if let Some(text) = selected_text_for_view(view) {
                     ctx.copy_text(text);
@@ -2596,7 +2595,7 @@ impl eframe::App for PdfMateApp {
                     let vw = view
                         .last_viewport
                         .map(|r| r.width())
-                        .unwrap_or_else(|| ctx.available_rect().width());
+                        .unwrap_or_else(|| ctx.content_rect().width());
                     let target = (vw * 0.9) / ew.max(1.0);
                     let z = target.clamp(MIN_ZOOM, MAX_ZOOM);
                     log::debug!(
@@ -2611,11 +2610,11 @@ impl eframe::App for PdfMateApp {
         }
 
         let zoom_delta = ctx.input(|i| i.zoom_delta());
-        let ctrl_scroll = ctx.input(|i| i.modifiers.ctrl && i.raw_scroll_delta.y != 0.0);
+        let ctrl_scroll = ctx.input(|i| i.modifiers.ctrl && i.smooth_scroll_delta.y != 0.0);
         let zoom_factor = if (zoom_delta - 1.0).abs() > 0.001 {
             Some(zoom_delta)
         } else if ctrl_scroll {
-            let delta = ctx.input(|i| i.raw_scroll_delta.y);
+            let delta = ctx.input(|i| i.smooth_scroll_delta.y);
             let step = (delta / 400.0).clamp(-0.5, 0.5);
             Some((1.0 + step).clamp(0.5, 1.5))
         } else {
@@ -2642,10 +2641,10 @@ impl eframe::App for PdfMateApp {
             Some(TabState::Ready(_))
         );
         if has_doc {
-            egui::SidePanel::left("sidebar_rail")
+            egui::Panel::left("sidebar_rail")
                 .resizable(false)
-                .exact_width(44.0)
-                .show(ctx, |ui| {
+                .exact_size(44.0)
+                .show(ui, |ui| {
                     ui.add_space(8.0);
                     let toc_active = self
                         .active_tab()
@@ -2683,7 +2682,7 @@ impl eframe::App for PdfMateApp {
                             // Start each unfold at the compact default width instead of
                             // reusing a previously dragged-wide panel.
                             ui.ctx().data_mut(|d| {
-                                d.remove::<egui::containers::panel::PanelState>(egui::Id::new(
+                                d.remove::<egui::containers::panel::PanelState>(egui::Id::unique(
                                     "toc_panel",
                                 ))
                             });
@@ -2698,11 +2697,11 @@ impl eframe::App for PdfMateApp {
                         view.current_page,
                         view.page_count,
                     );
-                    egui::SidePanel::left("toc_panel")
+                    egui::Panel::left("toc_panel")
                         .resizable(true)
-                        .default_width(300.0)
-                        .width_range(300.0..=720.0)
-                        .show(ctx, |ui| {
+                        .default_size(300.0)
+                        .size_range(300.0..=720.0)
+                        .show(ui, |ui| {
                             ui.heading("大纲");
                             ui.separator();
                             if view.toc.is_empty() {
@@ -2728,7 +2727,7 @@ impl eframe::App for PdfMateApp {
             }
         }
 
-        let dark_pages = effective_dark_pages(self.app_state.theme, frame.info().system_theme);
+        let dark_pages = effective_dark_pages(self.app_state.theme, ctx.system_theme());
         if self.last_dark_pages_effective != Some(dark_pages) {
             if let Some(view) = self.active_doc_mut() {
                 for (_, cached) in view.cache.iter_mut() {
@@ -2758,11 +2757,11 @@ impl eframe::App for PdfMateApp {
         let canvas_fill = if eye_care {
             EYE_CARE_CANVAS
         } else {
-            ctx.style().visuals.panel_fill
+            ctx.global_style().visuals.panel_fill
         };
-        let central = egui::CentralPanel::default()
-            .frame(egui::Frame::central_panel(&ctx.style()).fill(canvas_fill))
-            .show(ctx, |ui| {
+        let central = egui::CentralPanel::default_margins()
+            .frame(egui::Frame::central_panel(&ctx.global_style()).fill(canvas_fill))
+            .show(ui, |ui| {
                 let Some(idx) = active_idx else {
                     ui.centered_and_justified(|ui| {
                         ui.label("Open a PDF to begin.");
@@ -2838,8 +2837,8 @@ impl eframe::App for PdfMateApp {
 
         if let Some(view) = self.active_doc_mut() {
             view.last_viewport = Some(central.response.rect);
-            render_properties_modal(ctx, view);
-            render_stamp_modal(ctx, view);
+            render_properties_modal(&ctx, view);
+            render_stamp_modal(&ctx, view);
         }
 
         if let Some(message) = doc_fatal {
@@ -2888,8 +2887,8 @@ fn render_properties_modal(ctx: &egui::Context, view: &mut DocView) {
         return;
     }
 
-    let screen = ctx.screen_rect();
-    egui::Area::new(egui::Id::new("properties_modal_backdrop"))
+    let screen = ctx.content_rect();
+    egui::Area::new(egui::Id::unique("properties_modal_backdrop"))
         .order(egui::Order::Middle)
         .fixed_pos(screen.min)
         .interactable(true)
@@ -2959,7 +2958,7 @@ fn render_properties_modal(ctx: &egui::Context, view: &mut DocView) {
                 .show(ui, |ui| {
                     for (k, v) in rows {
                         ui.label(egui::RichText::new(k).strong());
-                        ui.add(egui::Label::new(v).wrap(true));
+                        ui.add(egui::Label::new(v).wrap());
                         ui.end_row();
                     }
                 });
@@ -2985,8 +2984,8 @@ fn render_properties_modal(ctx: &egui::Context, view: &mut DocView) {
 /// showing the shield we force the modal window's layer back on top to
 /// keep the window interactive (clickable, closable, draggable).
 fn show_modal_shield(ctx: &egui::Context, id: &str, window_title: &str) {
-    let screen = ctx.screen_rect();
-    egui::Area::new(egui::Id::new(id))
+    let screen = ctx.content_rect();
+    egui::Area::new(egui::Id::unique(id))
         .order(egui::Order::Middle)
         .fixed_pos(screen.left_top())
         .interactable(true)
@@ -2998,7 +2997,7 @@ fn show_modal_shield(ctx: &egui::Context, id: &str, window_title: &str) {
     ctx.memory_mut(|m| {
         m.areas_mut().move_to_top(LayerId::new(
             egui::Order::Middle,
-            egui::Id::new(window_title),
+            egui::Id::unique(window_title),
         ));
     });
 }
@@ -3009,7 +3008,7 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
     };
     show_modal_shield(ctx, "stamp_modal_shield", "证书信息");
     let mut open = true;
-    let screen = ctx.screen_rect();
+    let screen = ctx.content_rect();
     egui::Window::new("证书信息")
         .open(&mut open)
         .collapsible(false)
@@ -3021,7 +3020,10 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
             // egui sizes non-resizable windows to their CONTENT (Resize
             // ignores min/max without a stroke), so pin the width by giving
             // the content a fixed minimum width: 680 outer minus margins.
-            let margins = egui::Frame::window(&ctx.style()).total_margin().sum().x;
+            let margins = egui::Frame::window(&ctx.global_style())
+                .total_margin()
+                .sum()
+                .x;
             ui.set_min_width(680.0 - margins);
             // Make selectable labels match the page selection look.
             // egui's label selection paints `selection.bg_fill` over the text
@@ -3062,7 +3064,7 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
                     ];
                     for (label, value) in rows {
                         ui.label(label);
-                        ui.add(egui::Label::new(value).wrap(true).selectable(true));
+                        ui.add(egui::Label::new(value).wrap().selectable(true));
                         ui.end_row();
                     }
                 });
@@ -3091,8 +3093,8 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
             }
         });
     // Diagnostic: report the window width whenever it changes.
-    if let Some(r) = ctx.memory(|m| m.area_rect(egui::Id::new("证书信息"))) {
-        let log_id = egui::Id::new("last_info_width_log");
+    if let Some(r) = ctx.memory(|m| m.area_rect(egui::Id::unique("证书信息"))) {
+        let log_id = egui::Id::unique("last_info_width_log");
         let msg = format!(
             "cert info window: width={:.1} expanded={}",
             r.width(),
@@ -3122,7 +3124,7 @@ fn render_selectable_text_view(ui: &mut egui::Ui, text: &str, view: &mut DocView
     let text_color = ui.visuals().text_color();
     let wrap_width = ui.available_width();
     let job = egui::text::LayoutJob::simple(text.to_string(), font_id, text_color, wrap_width);
-    let galley = ui.fonts(|f| f.layout_job(job));
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
 
     let char_count = text.chars().count();
     let (mut sel_anchor, mut sel_focus) = view.cert_detail_selection.unwrap_or((0, 0));
@@ -3134,14 +3136,14 @@ fn render_selectable_text_view(ui: &mut egui::Ui, text: &str, view: &mut DocView
 
     if response.drag_started() || response.clicked() {
         if let Some(pos) = response.interact_pointer_pos() {
-            let c = galley.cursor_from_pos(pos - rect.min).ccursor.index;
+            let c = galley.cursor_from_pos(pos - rect.min).index.0;
             let c = c.min(char_count);
             sel_anchor = c;
             sel_focus = c;
         }
     } else if response.dragged() {
         if let Some(pos) = response.interact_pointer_pos() {
-            sel_focus = galley.cursor_from_pos(pos - rect.min).ccursor.index;
+            sel_focus = galley.cursor_from_pos(pos - rect.min).index.0;
             sel_focus = sel_focus.min(char_count);
         }
     }
@@ -3181,30 +3183,26 @@ fn render_selectable_text_view(ui: &mut egui::Ui, text: &str, view: &mut DocView
     };
     if sel_anchor != sel_focus {
         let prev: Option<String> = ui.data_mut(|d| {
-            d.get_temp(egui::Id::new("last_cert_hl_log"))
+            d.get_temp(egui::Id::unique("last_cert_hl_log"))
                 .map(|s: String| s)
         });
         let msg = format!("dark_mode={} color={:?}", dark_mode, highlight);
         if prev.as_deref() != Some(msg.as_str()) {
             log::debug!("cert selection highlight: {}", msg);
-            ui.data_mut(|d| d.insert_temp(egui::Id::new("last_cert_hl_log"), msg));
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique("last_cert_hl_log"), msg));
         }
     }
     ui.painter().galley(rect.min, galley.clone(), text_color);
     if sel_anchor != sel_focus {
         let (start, end) = (sel_anchor.min(sel_focus), sel_anchor.max(sel_focus));
-        let min = galley
-            .from_ccursor(egui::text::CCursor {
-                index: start,
-                prefer_next_row: true,
-            })
-            .rcursor;
-        let max = galley
-            .from_ccursor(egui::text::CCursor {
-                index: end,
-                prefer_next_row: true,
-            })
-            .rcursor;
+        let min = galley.layout_from_cursor(egui::text::CCursor {
+            index: start.into(),
+            prefer_next_row: true,
+        });
+        let max = galley.layout_from_cursor(egui::text::CCursor {
+            index: end.into(),
+            prefer_next_row: true,
+        });
         for ri in min.row..=max.row {
             let Some(row) = galley.rows.get(ri) else {
                 continue;
@@ -3212,22 +3210,22 @@ fn render_selectable_text_view(ui: &mut egui::Ui, text: &str, view: &mut DocView
             let left = if ri == min.row {
                 row.x_offset(min.column)
             } else {
-                row.rect.left()
+                row.rect().left()
             };
             let right = if ri == max.row {
                 let newline_size = if row.ends_with_newline {
-                    row.rect.height() / 2.0
+                    row.rect().height() / 2.0
                 } else {
                     0.0
                 };
                 row.x_offset(max.column) + newline_size
             } else {
                 let newline_size = if row.ends_with_newline {
-                    row.rect.height() / 2.0
+                    row.rect().height() / 2.0
                 } else {
                     0.0
                 };
-                row.rect.right() + newline_size
+                row.rect().right() + newline_size
             };
             let r = Rect::from_min_max(
                 rect.min + egui::vec2(left, row.min_y()),
@@ -3354,7 +3352,7 @@ fn format_openssl_date(s: &str) -> Option<String> {
     Some(format!("{year}-{month}-{day} {time}{tz}"))
 }
 
-fn effective_dark_mode(pref: ThemePreference, _system_theme: Option<eframe::Theme>) -> bool {
+fn effective_dark_mode(pref: ThemePreference, _system_theme: Option<egui::Theme>) -> bool {
     match pref {
         ThemePreference::Dark => true,
         ThemePreference::Light | ThemePreference::EyeCare => false,
@@ -3369,7 +3367,7 @@ fn effective_eye_care(pref: ThemePreference) -> bool {
 fn apply_theme_preference(
     ctx: &egui::Context,
     pref: ThemePreference,
-    system_theme: Option<eframe::Theme>,
+    system_theme: Option<egui::Theme>,
 ) {
     let mut visuals = if effective_dark_mode(pref, system_theme) {
         egui::Visuals::dark()
@@ -3383,9 +3381,9 @@ fn apply_theme_preference(
         visuals.window_fill = canvas;
         visuals.extreme_bg_color = Color32::from_rgb(246, 239, 204);
         visuals.faint_bg_color = Color32::from_rgb(240, 232, 196);
-        visuals.code_bg_color = canvas;
-        visuals.window_stroke = egui::Stroke::new(1.0, border);
-        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, border);
+        visuals.code.bg_color = canvas;
+        visuals.window_stroke = egui::Stroke::new(1.0_f32, border);
+        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, border);
         visuals.widgets.inactive.bg_fill = Color32::from_rgb(238, 230, 192);
         visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(238, 230, 192);
         visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(232, 223, 182);
@@ -3394,14 +3392,19 @@ fn apply_theme_preference(
     // Uniform arrow cursor on interactive widgets; I-beam stays limited to
     // selectable document text and text inputs (egui sets those itself).
     visuals.interact_cursor = Some(egui::CursorIcon::Default);
+    ctx.set_theme(if effective_dark_mode(pref, system_theme) {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
     ctx.set_visuals(visuals);
-    ctx.style_mut(|style| {
+    ctx.all_styles_mut(|style| {
         style.interaction.selectable_labels = false;
         style.interaction.multi_widget_text_select = false;
     });
 }
 
-fn effective_dark_pages(theme_pref: ThemePreference, system_theme: Option<eframe::Theme>) -> bool {
+fn effective_dark_pages(theme_pref: ThemePreference, system_theme: Option<egui::Theme>) -> bool {
     effective_dark_mode(theme_pref, system_theme)
 }
 
@@ -3566,7 +3569,7 @@ fn render_toc_node(
         let response = if jumpable_page.is_some() {
             ui.selectable_label(is_active, label)
         } else {
-            ui.add_enabled(false, egui::SelectableLabel::new(is_active, label))
+            ui.add_enabled(false, egui::Button::selectable(is_active, label))
         };
         let response = response.on_hover_cursor(egui::CursorIcon::Default);
         if response.clicked() {
@@ -3620,24 +3623,33 @@ fn render_doc(
     tab_id: u64,
 ) -> Option<String> {
     let anchor = view.zoom_anchor.take();
-    // The horizontal area is created directly on `ui`, so its state id is
-    // derived from this Ui; adjust its x offset here.
+    let h_id = ui.make_persistent_id(("doc_scroll_h", tab_id));
+    let h_offset_before = egui::scroll_area::State::load(ui.ctx(), h_id)
+        .map(|state| state.unclamped_offset().x)
+        .unwrap_or(0.0);
+    let viewport_h = ui.clip_rect();
+
+    // Clamp horizontal scroll so the page edges stay within the viewport.
+    let max_page_w = view
+        .page_sizes_pt
+        .iter()
+        .map(|(w, h)| effective_page_dim(*w, *h, view.rotation_degrees).0 * view.zoom)
+        .fold(0.0f32, f32::max);
+    let max_x = (max_page_w - viewport_h.width()).max(0.0);
+
+    let mut target_h = h_offset_before;
     if let Some(anchor) = anchor {
-        let viewport = ui.clip_rect();
         let ratio = view.zoom / anchor.old_zoom;
-        let h_id = ui.make_persistent_id(egui::Id::new(("doc_scroll_h", tab_id)));
-        let mut h_state = egui::scroll_area::State::load(ui.ctx(), h_id).unwrap_or_default();
         if anchor.anchor == ZoomAnchorMode::Pointer {
-            let cursor_x = anchor.pointer_pos.x - viewport.left();
-            if (0.0..=viewport.width()).contains(&cursor_x) {
-                h_state.offset.x = anchored_scroll_y(h_state.offset.x, cursor_x, ratio).max(0.0);
-                h_state.store(ui.ctx(), h_id);
+            let cursor_x = anchor.pointer_pos.x - viewport_h.left();
+            if (0.0..=viewport_h.width()).contains(&cursor_x) {
+                target_h = anchored_scroll_y(target_h, cursor_x, ratio).max(0.0);
             }
         } else {
             // Center mode: horizontally anchor at the current page's mid
             // line, so a wide page keeps its own middle column stable while
             // zooming via the status bar buttons. When pages fit, the clamp
-            // below resets this to 0.
+            // resets this to 0.
             let (upw, uph) = view
                 .page_sizes_pt
                 .get(view.current_page)
@@ -3645,13 +3657,13 @@ fn render_doc(
                 .unwrap_or((595.0, 842.0));
             let (ew_pt, _eh_pt) = effective_page_dim(upw, uph, view.rotation_degrees);
             let w_old = ew_pt * anchor.old_zoom;
-            let content_w_old = viewport.width().max(w_old);
+            let content_w_old = viewport_h.width().max(w_old);
             let page_center_old = ((content_w_old - w_old) / 2.0).max(0.0) + w_old / 2.0;
-            let cursor_x = page_center_old - h_state.offset.x;
-            h_state.offset.x = anchored_scroll_y(h_state.offset.x, cursor_x, ratio).max(0.0);
-            h_state.store(ui.ctx(), h_id);
+            let cursor_x = page_center_old - target_h;
+            target_h = anchored_scroll_y(target_h, cursor_x, ratio).max(0.0);
         }
     }
+    let h_offset = target_h.clamp(0.0, max_x);
 
     let mut fatal: Option<String> = None;
     // Horizontal panning without a visible scrollbar: pages wider than the
@@ -3659,65 +3671,56 @@ fn render_doc(
     // is drawn and nothing scrolls when pages fit. The vertical area is the
     // inner one so `scroll_to_rect` keeps driving vertical jumps.
     egui::ScrollArea::horizontal()
-        .id_source(("doc_scroll_h", tab_id))
+        .id_salt(("doc_scroll_h", tab_id))
         .animated(false)
         .auto_shrink([false, false])
+        .horizontal_scroll_offset(h_offset)
         .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .show(ui, |ui| {
             // The vertical area derives its state id from THIS Ui (the outer
             // area's content Ui), so its y anchor must be applied here, right
-            // before it loads its state.
+            // before it is shown.
+            let mut v_offset = None;
             if let Some(anchor) = anchor {
                 let viewport = ui.clip_rect();
                 let ratio = view.zoom / anchor.old_zoom;
-                let v_id = ui.make_persistent_id(egui::Id::new(("doc_scroll_v", tab_id)));
-                let mut v_state =
-                    egui::scroll_area::State::load(ui.ctx(), v_id).unwrap_or_default();
-                if anchor.anchor == ZoomAnchorMode::Pointer {
+                let v_id = ui.make_persistent_id(("doc_scroll_v", tab_id));
+                let v_state = egui::scroll_area::State::load(ui.ctx(), v_id).unwrap_or_default();
+                let current_y = v_state.unclamped_offset().y;
+                let new_y = if anchor.anchor == ZoomAnchorMode::Pointer {
                     let cursor_y = anchor.pointer_pos.y - viewport.top();
                     if (0.0..=viewport.height()).contains(&cursor_y) {
-                        v_state.offset.y = anchored_scroll_y(v_state.offset.y, cursor_y, ratio);
+                        anchored_scroll_y(current_y, cursor_y, ratio)
+                    } else {
+                        current_y
                     }
                 } else {
                     // Center mode: keep the content point at the viewport
                     // center stationary, same math as pointer anchoring with
                     // cursor = h/2: new_off = r*off + (r-1)*h/2.
                     let half = viewport.height() / 2.0;
-                    v_state.offset.y = anchored_scroll_y(v_state.offset.y, half, ratio);
-                }
+                    anchored_scroll_y(current_y, half, ratio)
+                };
                 log::debug!(
                     "anchor applied: mode={:?} ratio={:.3} offset->{:.1} (clip h={:.1})",
                     anchor.anchor,
                     ratio,
-                    v_state.offset.y,
+                    new_y,
                     viewport.height()
                 );
-                v_state.store(ui.ctx(), v_id);
+                v_offset = Some(new_y);
             }
-            egui::ScrollArea::vertical()
-                .id_source(("doc_scroll_v", tab_id))
+            let mut v_scroll = egui::ScrollArea::vertical()
+                .id_salt(("doc_scroll_v", tab_id))
                 .animated(false)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    fatal = render_doc_content(ui, view, dark_pages, eye_care);
-                });
+                .auto_shrink([false, false]);
+            if let Some(y) = v_offset {
+                v_scroll = v_scroll.vertical_scroll_offset(y);
+            }
+            v_scroll.show(ui, |ui| {
+                fatal = render_doc_content(ui, view, dark_pages, eye_care);
+            });
         });
-    // Clamp horizontal scroll so the page edges stay within the viewport.
-    let max_page_w = view
-        .page_sizes_pt
-        .iter()
-        .map(|(w, h)| effective_page_dim(*w, *h, view.rotation_degrees).0 * view.zoom)
-        .fold(0.0f32, f32::max);
-    let viewport_w = ui.clip_rect().width();
-    let h_id = ui.make_persistent_id(egui::Id::new(("doc_scroll_h", tab_id)));
-    if let Some(mut h_state) = egui::scroll_area::State::load(ui.ctx(), h_id) {
-        let max_x = (max_page_w - viewport_w).max(0.0);
-        let clamped = h_state.offset.x.clamp(0.0, max_x);
-        if (clamped - h_state.offset.x).abs() > 0.5 {
-            h_state.offset.x = clamped;
-            h_state.store(ui.ctx(), h_id);
-        }
-    }
     fatal
 }
 
@@ -4375,8 +4378,12 @@ fn render_doc_content(
                     )
                 };
                 ui.painter().rect_filled(page_rect, 2.0, bg);
-                ui.painter()
-                    .rect_stroke(page_rect, 2.0, Stroke::new(1.0, stroke));
+                ui.painter().rect_stroke(
+                    page_rect,
+                    2.0,
+                    Stroke::new(1.0_f32, stroke),
+                    egui::StrokeKind::Inside,
+                );
                 let label = if view.failed.contains(&key) {
                     format!("Failed to render page {}", page_index + 1)
                 } else {
@@ -4423,7 +4430,8 @@ fn render_doc_content(
                         ui.painter().rect_stroke(
                             rect,
                             0.0,
-                            Stroke::new(1.0, Color32::from_rgb(200, 100, 0)),
+                            Stroke::new(1.0_f32, Color32::from_rgb(200, 100, 0)),
+                            egui::StrokeKind::Inside,
                         );
                     }
                 }
@@ -4463,8 +4471,12 @@ fn render_doc_content(
                         Color32::from_rgba_unmultiplied(120, 160, 220, 45)
                     };
                     ui.painter().rect_filled(rect, 2.0, fill);
-                    ui.painter()
-                        .rect_stroke(rect, 2.0, Stroke::new(1.0, stroke));
+                    ui.painter().rect_stroke(
+                        rect,
+                        2.0,
+                        Stroke::new(1.0_f32, stroke),
+                        egui::StrokeKind::Inside,
+                    );
                 }
             }
 
@@ -4572,7 +4584,7 @@ fn render_doc_content(
             response.context_menu(|ui| {
                 if ui.button("复制").clicked() {
                     ui.ctx().copy_text(text.clone());
-                    ui.close_menu();
+                    ui.close();
                 }
             });
         }
