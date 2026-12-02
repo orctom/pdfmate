@@ -54,7 +54,7 @@ winresource = "0.1"
 
 [package.metadata.bundle]
 name = "PdfMate"
-identifier = "com.pdfmate.app"
+identifier = "com.pdfmate.reader"
 category = "public.app-category.productivity"
 short_description = "Cross-platform PDF reader"
 long_description = "A fast cross-platform PDF reader built with egui and MuPDF."
