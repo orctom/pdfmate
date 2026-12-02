@@ -2771,7 +2771,26 @@ impl eframe::App for PdfMateApp {
             .show(ui, |ui| {
                 let Some(idx) = active_idx else {
                     ui.centered_and_justified(|ui| {
-                        ui.label("Open a PDF to begin.");
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(48.0);
+                            ui.label(egui::RichText::new("打开一个 PDF 开始阅读").strong());
+                            ui.add_space(16.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new("打开 PDF…").heading())
+                                        .min_size(egui::vec2(160.0, 36.0)),
+                                )
+                                .clicked()
+                            {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("PDF", &["pdf"])
+                                    .pick_file()
+                                {
+                                    self.status_message = None;
+                                    self.open_or_activate_path(path);
+                                }
+                            }
+                        });
                     });
                     return;
                 };
