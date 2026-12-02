@@ -560,6 +560,10 @@ struct DocView {
     last_zoom_activity: Option<Instant>,
     last_viewport: Option<egui::Rect>,
     cert_detail_selection: Option<(usize, usize)>,
+    cert_modal_pos: Option<Pos2>,
+    properties_modal_pos: Option<Pos2>,
+    last_info_width_log: Option<String>,
+    last_cert_hl_log: Option<String>,
 }
 
 fn install_cjk_fonts(ctx: &egui::Context) {
@@ -923,6 +927,10 @@ impl PdfMateApp {
                                         last_zoom_activity: None,
                                         last_viewport: None,
                                         cert_detail_selection: None,
+                                        cert_modal_pos: None,
+                                        properties_modal_pos: None,
+                                        last_info_width_log: None,
+                                        last_cert_hl_log: None,
                                     };
                                     let path_key = normalize_path_key(&view.path);
                                     self.app_state
@@ -2889,12 +2897,10 @@ fn render_properties_modal(ctx: &egui::Context, view: &mut DocView) {
     // egui 0.38 Modal: window + backdrop blocking (same layer caveat as the
     // cert modal: move by position, not layer transform).
     let modal_id = egui::Id::unique("properties_modal");
-    let pos_id = modal_id.with("pos");
     let screen = ctx.content_rect();
-    let pos = ctx.data_mut(|d| {
-        d.get_temp::<Pos2>(pos_id)
-            .unwrap_or_else(|| screen.center() - egui::vec2(280.0, 200.0))
-    });
+    let pos = view
+        .properties_modal_pos
+        .unwrap_or_else(|| screen.center() - egui::vec2(280.0, 200.0));
     let mut close = false;
     let margins = egui::Frame::popup(&ctx.global_style())
         .total_margin()
@@ -2937,7 +2943,7 @@ fn render_properties_modal(ctx: &egui::Context, view: &mut DocView) {
                 egui::Sense::drag(),
             );
             if drag.dragged() {
-                ctx.data_mut(|d| d.insert_temp(pos_id, pos + drag.drag_delta()));
+                view.properties_modal_pos = Some(pos + drag.drag_delta());
             }
             ui.separator();
             if view.properties_loading {
@@ -3008,12 +3014,10 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
     // window is moved by changing its position (NOT the layer transform,
     // which would drag the backdrop along with it).
     let modal_id = egui::Id::unique("stamp_info_modal");
-    let pos_id = modal_id.with("pos");
     let screen = ctx.content_rect();
-    let pos = ctx.data_mut(|d| {
-        d.get_temp::<Pos2>(pos_id)
-            .unwrap_or_else(|| screen.center() - egui::vec2(340.0, 200.0))
-    });
+    let pos = view
+        .cert_modal_pos
+        .unwrap_or_else(|| screen.center() - egui::vec2(340.0, 200.0));
     let mut close = false;
     let margins = egui::Frame::popup(&ctx.global_style())
         .total_margin()
@@ -3054,7 +3058,7 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
                 egui::Sense::drag(),
             );
             if drag.dragged() {
-                ctx.data_mut(|d| d.insert_temp(pos_id, pos + drag.drag_delta()));
+                view.cert_modal_pos = Some(pos + drag.drag_delta());
             }
             ui.separator();
             // Make selectable labels match the page selection look.
@@ -3126,16 +3130,14 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
         });
     // Diagnostic: report the modal width whenever it changes.
     if let Some(r) = ctx.memory(|m| m.area_rect(egui::Id::unique("stamp_info_modal"))) {
-        let log_id = egui::Id::unique("last_info_width_log");
         let msg = format!(
             "cert info window: width={:.1} expanded={}",
             r.width(),
             view.stamp_detail_open
         );
-        let prev: Option<String> = ctx.data_mut(|d| d.get_temp(log_id).map(|s: String| s));
-        if prev.as_deref() != Some(msg.as_str()) {
+        if view.last_info_width_log.as_deref() != Some(msg.as_str()) {
             log::debug!("{}", msg);
-            ctx.data_mut(|d| d.insert_temp(log_id, msg));
+            view.last_info_width_log = Some(msg);
         }
     }
 
@@ -3215,14 +3217,10 @@ fn render_selectable_text_view(ui: &mut egui::Ui, text: &str, view: &mut DocView
         Color32::from_rgba_premultiplied(67, 81, 102, 102)
     };
     if sel_anchor != sel_focus {
-        let prev: Option<String> = ui.data_mut(|d| {
-            d.get_temp(egui::Id::unique("last_cert_hl_log"))
-                .map(|s: String| s)
-        });
         let msg = format!("dark_mode={} color={:?}", dark_mode, highlight);
-        if prev.as_deref() != Some(msg.as_str()) {
+        if view.last_cert_hl_log.as_deref() != Some(msg.as_str()) {
             log::debug!("cert selection highlight: {}", msg);
-            ui.data_mut(|d| d.insert_temp(egui::Id::unique("last_cert_hl_log"), msg));
+            view.last_cert_hl_log = Some(msg);
         }
     }
     ui.painter().galley(rect.min, galley.clone(), text_color);
