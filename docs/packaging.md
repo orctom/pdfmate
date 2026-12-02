@@ -33,7 +33,11 @@ xcrun stapler staple dist/macos/PdfMate.app
 ```
 
 - 应用图标：`assets/` 下已包含生成好的图标（`icon.png` / `icon.icns` / `icon.ico` / `icon_256.png`），脚本会自动打包并写入 `CFBundleIconFile`。
-- 更换图标：修改 `scripts/make_icon_assets.py` 里的绘制参数（或放入自己的 `assets/icon.png` 后跑该脚本），一键重新生成 `icon.icns` / `icon.ico` / `icon_256.png`。
+- **更换图标**：
+  1. 把你的设计图保存为 `assets/icon_source.png`（建议正方形、1024×1024）；
+  2. 运行 `python3 scripts/make_icon_assets.py` —— 检测到 `icon_source.png` 就以它为源图，自动生成 `icon.png`（1024）、`icon_256.png`、`icon.icns`、`icon.ico`；
+  3. 重新打包即生效（`./scripts/dist-macos.sh` / `cargo build --release` / `cargo deb`）。
+  - 没有 `icon_source.png` 时，脚本会绘制内置占位图标。
 - 开发模式（`cargo run`）下 Dock 图标为系统默认；打包后的 `.app` 才显示自定义图标。
 
 ## Windows

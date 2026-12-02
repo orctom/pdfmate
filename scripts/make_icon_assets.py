@@ -125,15 +125,29 @@ def write_png(path, size, get_rgba):
 
 
 def make_pngs():
-    print("drawing 1024x1024 icon ...")
-    # Row-wise painter to keep memory small.
-    rows = []
+    source = os.path.join(ASSETS, "icon_source.png")
+    icon = os.path.join(ASSETS, "icon.png")
+    small = os.path.join(ASSETS, "icon_256.png")
 
-    def px(x, y):
-        return draw_pixel(x, y)
+    if os.path.exists(source):
+        # Use the user-provided design as the master image.
+        # The source should be square (1024x1024 recommended).
+        print(f"using external source image: {source}")
+        subprocess.run(
+            ["sips", "-z", "1024", "1024", source, "--out", icon],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["sips", "-z", "256", "256", source, "--out", small],
+            check=True,
+            capture_output=True,
+        )
+        return
 
-    write_png(os.path.join(ASSETS, "icon.png"), SIZE, px)
-    write_png(os.path.join(ASSETS, "icon_256.png"), 256, lambda x, y: px(x * 4, y * 4))
+    print("no icon_source.png found - drawing the built-in placeholder ...")
+    write_png(icon, SIZE, draw_pixel)
+    write_png(small, 256, lambda x, y: draw_pixel(x * 4, y * 4))
     print("wrote icon.png / icon_256.png")
 
 
