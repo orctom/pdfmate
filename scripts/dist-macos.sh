@@ -25,10 +25,8 @@ cargo build --release --target x86_64-apple-darwin
 
 BIN_ARM="target/aarch64-apple-darwin/release/pdfmate"
 BIN_X86="target/x86_64-apple-darwin/release/pdfmate"
-UNIVERSAL="$OUT_DIR/$APP_NAME-universal"
 
 mkdir -p "$OUT_DIR"
-lipo -create -output "$UNIVERSAL" "$BIN_ARM" "$BIN_X86"
 
 echo "==> Assembling $APP_NAME.app..."
 rm -rf "$APP_DIR"
@@ -53,7 +51,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-cp "$UNIVERSAL" "$MACOS_DIR/$APP_NAME"
+lipo -create -output "$MACOS_DIR/$APP_NAME" "$BIN_ARM" "$BIN_X86"
 chmod +x "$MACOS_DIR/$APP_NAME"
 
 # Optional icon: place assets/icon.icns to include it.
