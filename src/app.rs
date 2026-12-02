@@ -612,6 +612,7 @@ pub struct PdfMateApp {
     last_dark_pages_effective: Option<bool>,
     last_eye_care_effective: Option<bool>,
     last_repaint_cause_log: Option<Instant>,
+    last_theme_applied: Option<(ThemePreference, Option<egui::Theme>)>,
     #[cfg(target_os = "macos")]
     native_menu: Option<crate::ui::macos_menu::NativeMenu>,
     initial_viewport_set: bool,
@@ -656,6 +657,7 @@ impl PdfMateApp {
             last_dark_pages_effective: None,
             last_eye_care_effective: None,
             last_repaint_cause_log: None,
+            last_theme_applied: None,
             #[cfg(target_os = "macos")]
             native_menu,
             initial_viewport_set: false,
@@ -1965,7 +1967,13 @@ impl eframe::App for PdfMateApp {
         }
         // Poll events
         self.poll_worker(&ctx);
-        apply_theme_preference(&ctx, self.app_state.theme, ctx.system_theme());
+        // Applying the theme clones the whole Style (Arc::make_mut) and can
+        // invalidate caches - only do it when the theme actually changed.
+        let theme_key = (self.app_state.theme, ctx.system_theme());
+        if self.last_theme_applied != Some(theme_key) {
+            apply_theme_preference(&ctx, self.app_state.theme, ctx.system_theme());
+            self.last_theme_applied = Some(theme_key);
+        }
         if let Some(rx) = &self.print_result_rx {
             match rx.try_recv() {
                 Ok(result) => {
@@ -2319,6 +2327,7 @@ impl eframe::App for PdfMateApp {
             if let Some(pref) = theme_selected {
                 self.app_state.theme = pref;
                 apply_theme_preference(&ctx, pref, ctx.system_theme());
+                self.last_theme_applied = Some((pref, ctx.system_theme()));
                 self.persist_app_state();
             }
             if let Some(msg) = &self.status_message {
