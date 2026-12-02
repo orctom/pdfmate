@@ -3087,7 +3087,6 @@ dependencies = [
  "eframe",
  "egui",
  "egui_glow",
- "emath",
  "env_logger",
  "log",
  "muda",

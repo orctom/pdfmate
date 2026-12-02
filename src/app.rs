@@ -6,7 +6,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use eframe::egui::{
     self, Color32, ColorImage, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2,
 };
-use emath::TSTransform;
 
 use crate::cache::bitmap_lru::BitmapLruCache;
 use crate::state::{
@@ -2887,18 +2886,30 @@ fn render_properties_modal(ctx: &egui::Context, view: &mut DocView) {
         return;
     }
 
-    // egui 0.38 Modal: framework-managed backdrop blocking + stacking.
-    let layer = egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::unique("properties_modal"),
-    );
+    // egui 0.38 Modal: window + backdrop blocking (same layer caveat as the
+    // cert modal: move by position, not layer transform).
+    let modal_id = egui::Id::unique("properties_modal");
+    let pos_id = modal_id.with("pos");
+    let screen = ctx.content_rect();
+    let pos = ctx.data_mut(|d| {
+        d.get_temp::<Pos2>(pos_id)
+            .unwrap_or_else(|| screen.center() - egui::vec2(280.0, 200.0))
+    });
     let mut close = false;
     let margins = egui::Frame::popup(&ctx.global_style())
         .total_margin()
         .sum()
         .x;
-    egui::Modal::new(egui::Id::unique("properties_modal"))
+    egui::Modal::new(modal_id)
         .backdrop_color(Color32::from_black_alpha(96))
+        .area(
+            egui::Area::new(modal_id)
+                .kind(egui::UiKind::Modal)
+                .order(egui::Order::Foreground)
+                .sense(egui::Sense::hover())
+                .interactable(true)
+                .current_pos(pos),
+        )
         .show(ctx, |ui| {
             ui.set_min_width(560.0 - margins);
             // Title bar: draggable strip with title + close button.
@@ -2914,20 +2925,19 @@ fn render_properties_modal(ctx: &egui::Context, view: &mut DocView) {
                     }
                 });
             });
-            let header_rect = header
+            let mut header_rect = header
                 .response
                 .rect
                 .expand2(egui::vec2(0.0, 8.0))
                 .intersect(ui.max_rect());
+            header_rect.max.x -= 44.0;
             let drag = ui.interact(
                 header_rect,
                 egui::Id::unique("properties_modal_drag"),
                 egui::Sense::drag(),
             );
             if drag.dragged() {
-                let to_global = ctx.layer_transform_to_global(layer).unwrap_or_default();
-                let translation = to_global.translation + drag.drag_delta();
-                ctx.set_transform_layer(layer, TSTransform::from_translation(translation));
+                ctx.data_mut(|d| d.insert_temp(pos_id, pos + drag.drag_delta()));
             }
             ui.separator();
             if view.properties_loading {
@@ -2993,20 +3003,32 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
     let Some(stamp) = view.open_stamp.clone() else {
         return;
     };
-    // egui 0.38 Modal: centered window + backdrop that blocks all input to
-    // the rest of the UI (framework-managed, so it can never trap the
-    // window underneath, unlike the previous shield + raise approach).
-    let layer = egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::unique("stamp_info_modal"),
-    );
+    // egui 0.38 Modal: window + backdrop that blocks all input to the rest
+    // of the UI. The backdrop lives in the same layer as the window, so the
+    // window is moved by changing its position (NOT the layer transform,
+    // which would drag the backdrop along with it).
+    let modal_id = egui::Id::unique("stamp_info_modal");
+    let pos_id = modal_id.with("pos");
+    let screen = ctx.content_rect();
+    let pos = ctx.data_mut(|d| {
+        d.get_temp::<Pos2>(pos_id)
+            .unwrap_or_else(|| screen.center() - egui::vec2(340.0, 200.0))
+    });
     let mut close = false;
     let margins = egui::Frame::popup(&ctx.global_style())
         .total_margin()
         .sum()
         .x;
-    let modal_response = egui::Modal::new(egui::Id::unique("stamp_info_modal"))
+    egui::Modal::new(modal_id)
         .backdrop_color(Color32::from_black_alpha(96))
+        .area(
+            egui::Area::new(modal_id)
+                .kind(egui::UiKind::Modal)
+                .order(egui::Order::Foreground)
+                .sense(egui::Sense::hover())
+                .interactable(true)
+                .current_pos(pos),
+        )
         .show(ctx, |ui| {
             ui.set_min_width(680.0 - margins);
             // Title bar: draggable strip with title + close button.
@@ -3018,22 +3040,21 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
                     }
                 });
             });
-            // Dragging the header strip moves the modal via a sticky layer
-            // transform (input hit-testing follows the transform too).
-            let header_rect = header
+            // Dragging the header strip moves the modal. The strip excludes
+            // the close-button region so the button keeps its clicks/cursor.
+            let mut header_rect = header
                 .response
                 .rect
                 .expand2(egui::vec2(0.0, 8.0))
                 .intersect(ui.max_rect());
+            header_rect.max.x -= 44.0;
             let drag = ui.interact(
                 header_rect,
                 egui::Id::unique("stamp_modal_drag"),
                 egui::Sense::drag(),
             );
             if drag.dragged() {
-                let to_global = ctx.layer_transform_to_global(layer).unwrap_or_default();
-                let translation = to_global.translation + drag.drag_delta();
-                ctx.set_transform_layer(layer, TSTransform::from_translation(translation));
+                ctx.data_mut(|d| d.insert_temp(pos_id, pos + drag.drag_delta()));
             }
             ui.separator();
             // Make selectable labels match the page selection look.
@@ -3125,9 +3146,7 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
         view.open_stamp = None;
         view.stamp_detail_open = false;
         view.cert_detail_selection = None;
-        ctx.set_transform_layer(layer, TSTransform::IDENTITY);
     }
-    let _ = modal_response;
 }
 
 /// Read-only monospace text view whose selection highlight is painted
