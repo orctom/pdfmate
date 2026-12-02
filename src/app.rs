@@ -1969,6 +1969,11 @@ impl eframe::App for PdfMateApp {
         }
         // Poll events
         self.poll_worker(&ctx);
+        // Open documents queued by launch args / macOS `odoc` events.
+        for path in crate::macos_open_docs::take_pending_open_docs() {
+            self.status_message = None;
+            self.open_or_activate_path(path);
+        }
         // Applying the theme clones the whole Style (Arc::make_mut) and can
         // invalidate caches - only do it when the theme actually changed.
         let theme_key = (self.app_state.theme, ctx.system_theme());

@@ -1,6 +1,8 @@
 pub mod app;
 pub mod cache;
 pub mod engine;
+#[cfg(target_os = "macos")]
+pub mod macos_open_docs;
 pub mod print;
 pub mod state;
 pub mod task;

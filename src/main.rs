@@ -6,6 +6,15 @@
 
 fn main() -> eframe::Result<()> {
     env_logger::init();
+    #[cfg(target_os = "macos")]
+    pdfmate::macos_open_docs::install_open_docs_handler();
+    // Files passed as launch arguments (double-click when not yet running).
+    for arg in std::env::args().skip(1) {
+        let path = std::path::PathBuf::from(arg);
+        if path.exists() {
+            pdfmate::macos_open_docs::queue_open_doc(path);
+        }
+    }
     let mut viewport = eframe::egui::ViewportBuilder::default();
     // Give eframe our icon: its AppTitleIconSetter re-applies the app icon
     // every frame until it sticks, which overrides LaunchServices flipping
