@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{
-    self, Color32, ColorImage, LayerId, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions,
-    Vec2,
+    self, Color32, ColorImage, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2,
 };
+use emath::TSTransform;
 
 use crate::cache::bitmap_lru::BitmapLruCache;
 use crate::state::{
@@ -2887,32 +2887,49 @@ fn render_properties_modal(ctx: &egui::Context, view: &mut DocView) {
         return;
     }
 
-    let screen = ctx.content_rect();
-    egui::Area::new(egui::Id::unique("properties_modal_backdrop"))
-        .order(egui::Order::Middle)
-        .fixed_pos(screen.min)
-        .interactable(true)
+    // egui 0.38 Modal: framework-managed backdrop blocking + stacking.
+    let layer = egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("properties_modal"),
+    );
+    let mut close = false;
+    let margins = egui::Frame::popup(&ctx.global_style())
+        .total_margin()
+        .sum()
+        .x;
+    egui::Modal::new(egui::Id::unique("properties_modal"))
+        .backdrop_color(Color32::from_black_alpha(96))
         .show(ctx, |ui| {
-            let resp = ui.allocate_response(screen.size(), egui::Sense::click_and_drag());
-            ui.painter().rect_filled(
-                screen,
-                0.0,
-                egui::Color32::from_rgba_unmultiplied(0, 0, 0, 96),
+            ui.set_min_width(560.0 - margins);
+            // Title bar: draggable strip with title + close button.
+            let header = ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Document Properties")
+                        .heading()
+                        .strong(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icons::icon_button(ui, Icon::Close, "关闭").clicked() {
+                        close = true;
+                    }
+                });
+            });
+            let header_rect = header
+                .response
+                .rect
+                .expand2(egui::vec2(0.0, 8.0))
+                .intersect(ui.max_rect());
+            let drag = ui.interact(
+                header_rect,
+                egui::Id::unique("properties_modal_drag"),
+                egui::Sense::drag(),
             );
-            if resp.clicked() {
-                // backdrop click: keep modal open (explicit close)
+            if drag.dragged() {
+                let to_global = ctx.layer_transform_to_global(layer).unwrap_or_default();
+                let translation = to_global.translation + drag.drag_delta();
+                ctx.set_transform_layer(layer, TSTransform::from_translation(translation));
             }
-        });
-
-    let mut open = true;
-    let mut close_clicked = false;
-    egui::Window::new("Document Properties")
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .default_width(560.0)
-        .show(ctx, |ui| {
+            ui.separator();
             if view.properties_loading {
                 ui.label("Loading properties...");
                 return;
@@ -2964,78 +2981,62 @@ fn render_properties_modal(ctx: &egui::Context, view: &mut DocView) {
                 });
 
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if icons::icon_button(ui, Icon::Close, "关闭").clicked() {
-                    close_clicked = true;
-                }
-            });
         });
 
-    if close_clicked || !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    if close || esc {
         view.properties_open = false;
-    } else {
-        // Deterministic stacking: backdrop < window, re-applied every frame so
-        // clicking the backdrop can never trap the window underneath.
-        let raise = |ctx: &egui::Context, id: &str| {
-            ctx.memory_mut(|m| {
-                m.areas_mut()
-                    .move_to_top(LayerId::new(egui::Order::Middle, egui::Id::unique(id)));
-            });
-        };
-        raise(ctx, "properties_modal_backdrop");
-        raise(ctx, "Document Properties");
+        ctx.set_transform_layer(layer, TSTransform::IDENTITY);
     }
-}
-
-/// Full-screen translucent shield behind a modal window: dims the app and
-/// blocks all interactions with content behind (clicks outside the modal
-/// are absorbed and do not close it).
-///
-/// egui raises an Area to the top when it is interacted with, so after
-/// showing the shield we force the modal window's layer back on top to
-/// keep the window interactive (clickable, closable, draggable).
-fn show_modal_shield(ctx: &egui::Context, id: &str, window_title: &str) {
-    let screen = ctx.content_rect();
-    egui::Area::new(egui::Id::unique(id))
-        .order(egui::Order::Middle)
-        .fixed_pos(screen.left_top())
-        .interactable(true)
-        .show(ctx, |ui| {
-            ui.allocate_rect(screen, egui::Sense::click());
-            ui.painter()
-                .rect_filled(screen, 0.0, Color32::from_black_alpha(96));
-        });
-    ctx.memory_mut(|m| {
-        m.areas_mut().move_to_top(LayerId::new(
-            egui::Order::Middle,
-            egui::Id::unique(window_title),
-        ));
-    });
 }
 
 fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
     let Some(stamp) = view.open_stamp.clone() else {
         return;
     };
-    show_modal_shield(ctx, "stamp_modal_shield", "证书信息");
-    let mut open = true;
-    let screen = ctx.content_rect();
-    egui::Window::new("证书信息")
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        // No `.anchor`: anchored windows are re-positioned every frame and
-        // cannot be dragged by the title bar. Start centered instead.
-        .default_pos(screen.center() - egui::vec2(340.0, 160.0))
+    // egui 0.38 Modal: centered window + backdrop that blocks all input to
+    // the rest of the UI (framework-managed, so it can never trap the
+    // window underneath, unlike the previous shield + raise approach).
+    let layer = egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("stamp_info_modal"),
+    );
+    let mut close = false;
+    let margins = egui::Frame::popup(&ctx.global_style())
+        .total_margin()
+        .sum()
+        .x;
+    let modal_response = egui::Modal::new(egui::Id::unique("stamp_info_modal"))
+        .backdrop_color(Color32::from_black_alpha(96))
         .show(ctx, |ui| {
-            // egui sizes non-resizable windows to their CONTENT (Resize
-            // ignores min/max without a stroke), so pin the width by giving
-            // the content a fixed minimum width: 680 outer minus margins.
-            let margins = egui::Frame::window(&ctx.global_style())
-                .total_margin()
-                .sum()
-                .x;
             ui.set_min_width(680.0 - margins);
+            // Title bar: draggable strip with title + close button.
+            let header = ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("证书信息").heading().strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icons::icon_button(ui, Icon::Close, "关闭").clicked() {
+                        close = true;
+                    }
+                });
+            });
+            // Dragging the header strip moves the modal via a sticky layer
+            // transform (input hit-testing follows the transform too).
+            let header_rect = header
+                .response
+                .rect
+                .expand2(egui::vec2(0.0, 8.0))
+                .intersect(ui.max_rect());
+            let drag = ui.interact(
+                header_rect,
+                egui::Id::unique("stamp_modal_drag"),
+                egui::Sense::drag(),
+            );
+            if drag.dragged() {
+                let to_global = ctx.layer_transform_to_global(layer).unwrap_or_default();
+                let translation = to_global.translation + drag.drag_delta();
+                ctx.set_transform_layer(layer, TSTransform::from_translation(translation));
+            }
+            ui.separator();
             // Make selectable labels match the page selection look.
             // egui's label selection paints `selection.bg_fill` over the text
             // after halving it in LINEAR space (rgb and alpha), so
@@ -3103,8 +3104,8 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
                 view.cert_detail_selection = None;
             }
         });
-    // Diagnostic: report the window width whenever it changes.
-    if let Some(r) = ctx.memory(|m| m.area_rect(egui::Id::unique("证书信息"))) {
+    // Diagnostic: report the modal width whenever it changes.
+    if let Some(r) = ctx.memory(|m| m.area_rect(egui::Id::unique("stamp_info_modal"))) {
         let log_id = egui::Id::unique("last_info_width_log");
         let msg = format!(
             "cert info window: width={:.1} expanded={}",
@@ -3118,13 +3119,16 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
         }
     }
 
-    // ESC closes the whole modal stack.
+    // Outside clicks are absorbed by the backdrop (modal stays open, per
+    // requirement); close via the header button or Escape.
     let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-    if !open || esc {
+    if close || esc {
         view.open_stamp = None;
         view.stamp_detail_open = false;
         view.cert_detail_selection = None;
+        ctx.set_transform_layer(layer, TSTransform::IDENTITY);
     }
+    let _ = modal_response;
 }
 
 /// Read-only monospace text view whose selection highlight is painted
