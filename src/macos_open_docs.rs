@@ -55,7 +55,6 @@ define_class!(
         #[unsafe(method(handleOpenEvent:withReplyEvent:))]
         unsafe fn handle_open_event_with_reply_event(
             &self,
-            _cmd: objc2::runtime::Sel,
             event: &objc2_foundation::NSAppleEventDescriptor,
             _reply: &objc2_foundation::NSAppleEventDescriptor,
         ) {
