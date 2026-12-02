@@ -3117,6 +3117,7 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
                     // text so the highlight changes the background only.
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
+                        .min_scrolled_height(500.0)
                         .max_height(500.0)
                         .show(ui, |ui| {
                             render_selectable_text_view(ui, &text, view);
