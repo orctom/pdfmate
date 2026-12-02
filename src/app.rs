@@ -2973,6 +2973,17 @@ fn render_properties_modal(ctx: &egui::Context, view: &mut DocView) {
 
     if close_clicked || !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         view.properties_open = false;
+    } else {
+        // Deterministic stacking: backdrop < window, re-applied every frame so
+        // clicking the backdrop can never trap the window underneath.
+        let raise = |ctx: &egui::Context, id: &str| {
+            ctx.memory_mut(|m| {
+                m.areas_mut()
+                    .move_to_top(LayerId::new(egui::Order::Middle, egui::Id::unique(id)));
+            });
+        };
+        raise(ctx, "properties_modal_backdrop");
+        raise(ctx, "Document Properties");
     }
 }
 
@@ -3413,7 +3424,7 @@ const EYE_CARE_CANVAS: Color32 = Color32::from_rgb(251, 245, 214);
 
 /// 护眼模式：把页面位图的白色背景调成淡黄色（深色文字基本不受影响）。
 fn apply_eye_care_to_rgba(rgba: &mut [u8]) {
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         px[1] = ((px[1] as u32 * 248) / 255) as u8; // G 略降
         px[2] = ((px[2] as u32 * 214) / 255) as u8; // B 明显降低 → 淡黄
     }
@@ -3422,7 +3433,7 @@ fn apply_eye_care_to_rgba(rgba: &mut [u8]) {
 fn apply_dark_pages_to_rgba(rgba: &mut [u8]) {
     const DARK_FLOOR: f32 = 40.0 / 255.0;
     const LIGHT_CEIL: f32 = 230.0 / 255.0;
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         // invert
         let r = 255u8.saturating_sub(px[0]);
         let g = 255u8.saturating_sub(px[1]);

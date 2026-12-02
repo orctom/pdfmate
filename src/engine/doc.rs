@@ -899,7 +899,7 @@ fn pixmap_to_rgba(pixmap: &mupdf::Pixmap) -> Vec<u8> {
     if n == 4 {
         rgba.extend_from_slice(samples);
     } else if n == 3 {
-        for px in samples.chunks_exact(3) {
+        for px in samples.as_chunks::<3>().0 {
             rgba.push(px[0]);
             rgba.push(px[1]);
             rgba.push(px[2]);
