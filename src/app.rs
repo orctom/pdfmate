@@ -564,6 +564,7 @@ struct DocView {
     properties_modal_pos: Option<Pos2>,
     last_info_width_log: Option<String>,
     last_cert_hl_log: Option<String>,
+    cert_detail_text: Option<String>,
 }
 
 fn install_cjk_fonts(ctx: &egui::Context) {
@@ -933,6 +934,7 @@ impl PdfMateApp {
                                         properties_modal_pos: None,
                                         last_info_width_log: None,
                                         last_cert_hl_log: None,
+                                        cert_detail_text: None,
                                     };
                                     let path_key = normalize_path_key(&view.path);
                                     self.app_state
@@ -3051,6 +3053,16 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
         .total_margin()
         .sum()
         .x;
+    // Format the certificate text once per stamp; re-running this every
+    // frame re-allocates a large string and defeats the galley cache.
+    if view.cert_detail_text.is_none() {
+        view.cert_detail_text = Some(if stamp.cert_detail.trim().is_empty() {
+            "未能解析证书详情（可能缺少 openssl 或签名内容为空）".to_string()
+        } else {
+            format_cert_detail_for_display(&stamp.cert_detail)
+        });
+    }
+    let detail_text = view.cert_detail_text.clone().unwrap_or_default();
     egui::Modal::new(modal_id)
         .backdrop_color(Color32::from_black_alpha(96))
         .area(
@@ -3136,19 +3148,19 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
             let collapsing = egui::CollapsingHeader::new(egui::WidgetText::from("查看证书"))
                 .default_open(view.stamp_detail_open)
                 .show(ui, |ui| {
-                    let text = if stamp.cert_detail.trim().is_empty() {
-                        "未能解析证书详情（可能缺少 openssl 或签名内容为空）".to_string()
-                    } else {
-                        format_cert_detail_for_display(&stamp.cert_detail)
-                    };
                     // Custom read-only view: selection is painted behind the
                     // text so the highlight changes the background only.
+                    // VisibleAlways keeps the content width constant so the
+                    // text layout (galley) stays cached while scrolling.
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
+                        .scroll_bar_visibility(
+                            egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                        )
                         .min_scrolled_height(400.0)
                         .max_height(400.0)
                         .show(ui, |ui| {
-                            render_selectable_text_view(ui, &text, view);
+                            render_selectable_text_view(ui, &detail_text, view);
                         });
                 });
             // Track section state; dropping the section drops the selection.
@@ -3177,6 +3189,7 @@ fn render_stamp_modal(ctx: &egui::Context, view: &mut DocView) {
         view.open_stamp = None;
         view.stamp_detail_open = false;
         view.cert_detail_selection = None;
+        view.cert_detail_text = None;
     }
 }
 
@@ -3942,6 +3955,8 @@ fn render_doc_content(
                             .get(&page_index)
                             .and_then(|s| s.get(stamp_index).cloned());
                         view.stamp_detail_open = false;
+                        view.cert_detail_text = None;
+                        view.cert_detail_selection = None;
                     } else if triple_clicked || double_clicked {
                         view.pending_link = None;
                         if let Some(page_text) = view.text_cache.get(&page_index).cloned() {
