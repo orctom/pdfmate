@@ -2986,7 +2986,6 @@ fn render_properties_modal(ctx: &egui::Context, view: &mut DocView) {
     let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     if close || esc {
         view.properties_open = false;
-        ctx.set_transform_layer(layer, TSTransform::IDENTITY);
     }
 }
 
