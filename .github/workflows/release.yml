@@ -53,19 +53,33 @@ jobs:
           cargo install cargo-deb --locked || true
           cargo deb
 
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            VERSION="$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)"
+            echo "version=v${VERSION}" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Collect artifacts
         shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           mkdir -p dist/out
           case "${{ runner.os }}" in
             macOS)
-              cp dist/macos/*.zip dist/out/
+              cp dist/macos/*.zip "dist/out/pdfmate-${VERSION}-macos-universal.zip"
               ;;
             Windows)
-              cp target/release/pdfmate.exe dist/out/pdfmate-${GITHUB_REF_NAME}-windows-x64.exe 2>/dev/null || cp target/release/pdfmate.exe dist/out/
+              cp target/release/pdfmate.exe "dist/out/pdfmate-${VERSION}-windows-x64.exe"
               ;;
             Linux)
-              cp target/debian/*.deb dist/out/
+              DEB="$(ls target/debian/*.deb | head -1)"
+              cp "$DEB" "dist/out/pdfmate-${VERSION}-linux-amd64.deb"
               ;;
           esac
 
