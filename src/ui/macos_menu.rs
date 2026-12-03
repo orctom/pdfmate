@@ -122,15 +122,12 @@ impl NativeMenu {
             submenu.append(&empty).map_err(|e| e.to_string())?;
         } else {
             for path in recent_files {
-                let label = std::path::Path::new(path)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(path);
                 let exists = std::path::Path::new(path).exists();
+                let display = crate::app::display_recent_path(path, 80);
                 let text = if exists {
-                    label.to_string()
+                    display
                 } else {
-                    format!("{label} (missing)")
+                    format!("{display} (missing)")
                 };
                 let item = MenuItem::new(text, exists, None);
                 actions.insert(

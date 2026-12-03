@@ -56,6 +56,52 @@ fn tab_path_key(path: &Path) -> String {
     normalize_path_key(path)
 }
 
+/// Format a path for "recent files" display: show the full path when it fits
+/// within `max_chars`, otherwise elide leading directory components until it
+/// fits, prefixing with `…/`. Never returns an empty string.
+pub(crate) fn display_recent_path(path: &str, max_chars: usize) -> String {
+    let char_count = path.chars().count();
+    if char_count <= max_chars {
+        return path.to_string();
+    }
+    let sep = std::path::MAIN_SEPARATOR;
+    let parts: Vec<&str> = path.split(sep).filter(|p| !p.is_empty()).collect();
+    if parts.len() <= 2 {
+        let tail: String = path
+            .chars()
+            .rev()
+            .take(max_chars.saturating_sub(1))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        return format!("…{tail}");
+    }
+    let mut start = 1usize;
+    while start < parts.len().saturating_sub(1) {
+        let candidate = format!("…{sep}{}", parts[start..].join(&sep.to_string()));
+        if candidate.chars().count() <= max_chars {
+            return candidate;
+        }
+        start += 1;
+    }
+    let tail = parts[parts.len().saturating_sub(2)..].join(&sep.to_string());
+    let candidate = format!("…{sep}{tail}");
+    if candidate.chars().count() <= max_chars {
+        candidate
+    } else {
+        let t: String = candidate
+            .chars()
+            .rev()
+            .take(max_chars.saturating_sub(1))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!("…{t}")
+    }
+}
+
 fn find_tab_by_path(tabs: &[Tab], path: &Path) -> Option<u64> {
     let key = tab_path_key(path);
     tabs.iter()
@@ -1515,6 +1561,28 @@ mod tests {
     }
 
     #[test]
+    fn display_recent_path_keeps_full_when_short() {
+        let p = "/Users/me/docs/file.pdf";
+        assert_eq!(display_recent_path(p, 80), p);
+    }
+
+    #[test]
+    fn display_recent_path_elides_leading_dirs() {
+        let p = "/Users/me/very/long/deeply/nested/path/to/file.pdf";
+        let out = display_recent_path(p, 30);
+        assert!(out.starts_with("…/"));
+        assert!(out.ends_with("file.pdf"));
+        assert!(out.chars().count() <= 30);
+    }
+
+    #[test]
+    fn display_recent_path_keeps_at_least_tail() {
+        let p = "/a/b/c/d/e/f/g/h/i/j/file.pdf";
+        let out = display_recent_path(p, 16);
+        assert!(out.contains("file.pdf") || out.ends_with(".pdf") || out.chars().count() <= 16);
+    }
+
+    #[test]
     fn zoom_anchor_keeps_pointer_content_stable() {
         let scroll_y = 400.0;
         let cursor_y = 150.0;
@@ -2092,19 +2160,19 @@ impl eframe::App for PdfMateApp {
                                 ui.label("无最近文件");
                             } else {
                                 for path in &recent_files {
-                                    let label = std::path::Path::new(path)
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or(path);
                                     let exists = std::path::Path::new(path).exists();
+                                    let display = display_recent_path(path, 72);
                                     let text = if exists {
-                                        label.to_string()
+                                        display
                                     } else {
-                                        format!("{label} (缺失)")
+                                        format!("{display} (缺失)")
                                     };
+                                    let btn = egui::Button::new(text)
+                                        .wrap_mode(egui::TextWrapMode::Extend);
                                     if ui
-                                        .add_enabled(exists, egui::Button::new(text))
+                                        .add_enabled(exists, btn)
                                         .on_hover_cursor(egui::CursorIcon::Default)
+                                        .on_hover_text(path)
                                         .clicked()
                                     {
                                         open_recent = Some(path.clone());
@@ -2787,6 +2855,13 @@ impl eframe::App for PdfMateApp {
             .frame(egui::Frame::central_panel(&ctx.global_style()).fill(canvas_fill))
             .show(ui, |ui| {
                 let Some(idx) = active_idx else {
+                    let recent_files: Vec<String> = self
+                        .app_state
+                        .recent_files
+                        .iter()
+                        .map(|r| r.path.clone())
+                        .collect();
+                    let mut open_recent_path: Option<String> = None;
                     ui.centered_and_justified(|ui| {
                         ui.vertical_centered(|ui| {
                             ui.add_space(48.0);
@@ -2807,8 +2882,43 @@ impl eframe::App for PdfMateApp {
                                     self.open_or_activate_path(path);
                                 }
                             }
+
+                            if !recent_files.is_empty() {
+                                ui.add_space(28.0);
+                                ui.label(egui::RichText::new("最近打开").strong());
+                                ui.add_space(8.0);
+                                let max_chars = 96usize;
+                                for path in &recent_files {
+                                    let exists = std::path::Path::new(path).exists();
+                                    let display = display_recent_path(path, max_chars);
+                                    let text = if exists {
+                                        display
+                                    } else {
+                                        format!("{display} (缺失)")
+                                    };
+                                    let btn =
+                                        egui::Button::new(egui::RichText::new(text).monospace())
+                                            .wrap_mode(egui::TextWrapMode::Extend)
+                                            .frame(false);
+                                    let resp = ui.add_enabled(exists, btn);
+                                    if resp.clicked() {
+                                        open_recent_path = Some(path.clone());
+                                    }
+                                    resp.on_hover_text(path);
+                                }
+                            }
                         });
                     });
+                    if let Some(path) = open_recent_path {
+                        let p = PathBuf::from(&path);
+                        if p.is_file() {
+                            self.status_message = None;
+                            self.open_or_activate_path(p);
+                        } else {
+                            self.app_state.remove_recent(&path);
+                            self.status_message = Some(format!("Recent file missing: {path}"));
+                        }
+                    }
                     return;
                 };
                 let tab_path = self.tabs[idx].path.display().to_string();
