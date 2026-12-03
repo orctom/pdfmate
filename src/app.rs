@@ -2865,12 +2865,16 @@ impl eframe::App for PdfMateApp {
                     ui.centered_and_justified(|ui| {
                         ui.vertical_centered(|ui| {
                             ui.add_space(48.0);
-                            ui.label(egui::RichText::new("打开一个 PDF 开始阅读").strong());
+                            ui.label(
+                                egui::RichText::new("打开一个 PDF 开始阅读")
+                                    .size(20.0)
+                                    .strong(),
+                            );
                             ui.add_space(16.0);
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new("打开 PDF…").heading())
-                                        .min_size(egui::vec2(160.0, 36.0)),
+                                    egui::Button::new(egui::RichText::new("打开 PDF…").size(15.0))
+                                        .min_size(egui::vec2(168.0, 38.0)),
                                 )
                                 .clicked()
                             {
@@ -2884,28 +2888,93 @@ impl eframe::App for PdfMateApp {
                             }
 
                             if !recent_files.is_empty() {
-                                ui.add_space(28.0);
-                                ui.label(egui::RichText::new("最近打开").strong());
-                                ui.add_space(8.0);
-                                let max_chars = 96usize;
-                                for path in &recent_files {
-                                    let exists = std::path::Path::new(path).exists();
-                                    let display = display_recent_path(path, max_chars);
-                                    let text = if exists {
-                                        display
-                                    } else {
-                                        format!("{display} (缺失)")
-                                    };
-                                    let btn =
-                                        egui::Button::new(egui::RichText::new(text).monospace())
-                                            .wrap_mode(egui::TextWrapMode::Extend)
-                                            .frame(false);
-                                    let resp = ui.add_enabled(exists, btn);
-                                    if resp.clicked() {
-                                        open_recent_path = Some(path.clone());
-                                    }
-                                    resp.on_hover_text(path);
-                                }
+                                ui.add_space(32.0);
+                                let frame_width = ui.available_width().clamp(360.0, 720.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(frame_width, 0.0),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        egui::Frame::NONE
+                                            .fill(ui.visuals().faint_bg_color)
+                                            .stroke(egui::Stroke::new(
+                                                1.0,
+                                                ui.visuals().widgets.noninteractive.bg_stroke.color,
+                                            ))
+                                            .corner_radius(egui::CornerRadius::same(10))
+                                            .inner_margin(egui::Margin::symmetric(16, 14))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    egui::RichText::new("最近打开")
+                                                        .size(13.0)
+                                                        .strong()
+                                                        .color(ui.visuals().weak_text_color()),
+                                                );
+                                                ui.add_space(8.0);
+                                                let max_chars = ((frame_width - 48.0) / 7.2)
+                                                    .clamp(28.0, 120.0)
+                                                    as usize;
+                                                for (i, path) in recent_files.iter().enumerate() {
+                                                    let exists =
+                                                        std::path::Path::new(path).exists();
+                                                    let display =
+                                                        display_recent_path(path, max_chars);
+                                                    let text = if exists {
+                                                        display
+                                                    } else {
+                                                        format!("{display} (缺失)")
+                                                    };
+                                                    let text_color = if exists {
+                                                        ui.visuals().text_color()
+                                                    } else {
+                                                        ui.visuals().weak_text_color()
+                                                    };
+                                                    let row_w = (frame_width - 32.0).max(200.0);
+                                                    let (rect, resp) = ui.allocate_exact_size(
+                                                        egui::vec2(row_w, 30.0),
+                                                        if exists {
+                                                            egui::Sense::click()
+                                                        } else {
+                                                            egui::Sense::hover()
+                                                        },
+                                                    );
+                                                    let painter = ui.painter().with_clip_rect(rect);
+                                                    if resp.hovered() && exists {
+                                                        painter.rect_filled(
+                                                            rect,
+                                                            egui::CornerRadius::same(6),
+                                                            ui.visuals()
+                                                                .widgets
+                                                                .hovered
+                                                                .weak_bg_fill,
+                                                        );
+                                                    }
+                                                    let font = egui::FontId::proportional(13.0);
+                                                    let galley = painter.layout_no_wrap(
+                                                        text.clone(),
+                                                        font,
+                                                        text_color,
+                                                    );
+                                                    let text_pos = egui::pos2(
+                                                        rect.left() + 10.0,
+                                                        rect.center().y - galley.size().y / 2.0,
+                                                    );
+                                                    painter.galley(text_pos, galley, text_color);
+                                                    if resp.clicked() {
+                                                        open_recent_path = Some(path.clone());
+                                                    }
+                                                    let hover = if exists {
+                                                        path.clone()
+                                                    } else {
+                                                        format!("{path}（文件不存在）")
+                                                    };
+                                                    resp.on_hover_text(hover);
+                                                    if i + 1 < recent_files.len() {
+                                                        ui.add_space(2.0);
+                                                    }
+                                                }
+                                            });
+                                    },
+                                );
                             }
                         });
                     });
