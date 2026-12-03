@@ -80,10 +80,10 @@ fn print_document_impl(req: &PrintRequest) -> Result<(), PrintError> {
                 return Err(PrintError::DialogFailed("StartDocW failed".to_string()));
             }
 
-            let page_w = GetDeviceCaps(Some(hdc), HORZRES);
-            let page_h = GetDeviceCaps(Some(hdc), VERTRES);
-            let dpi_x = GetDeviceCaps(Some(hdc), LOGPIXELSX).max(150) as f32;
-            let dpi_y = GetDeviceCaps(Some(hdc), LOGPIXELSY).max(150) as f32;
+            let page_w = GetDeviceCaps(hdc, HORZRES);
+            let page_h = GetDeviceCaps(hdc, VERTRES);
+            let dpi_x = GetDeviceCaps(hdc, LOGPIXELSX).max(150) as f32;
+            let dpi_y = GetDeviceCaps(hdc, LOGPIXELSY).max(150) as f32;
 
             let doc = mupdf::Document::open(req.path.to_string_lossy().as_ref())
                 .map_err(|e| PrintError::DialogFailed(format!("open pdf failed: {e}")))?;
