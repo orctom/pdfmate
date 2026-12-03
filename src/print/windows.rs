@@ -28,11 +28,10 @@ fn print_document_impl(req: &PrintRequest) -> Result<(), PrintError> {
     use std::mem::size_of;
     use windows::core::PCWSTR;
     use windows::Win32::Graphics::Gdi::{
-        DeleteDC, EndDoc, EndPage, GetDeviceCaps, StartDocW, StartPage, StretchDIBits, BITMAPINFO,
-        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HORZRES, LOGPIXELSX, LOGPIXELSY, SRCCOPY,
-        VERTRES,
+        DeleteDC, GetDeviceCaps, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        DIB_RGB_COLORS, HORZRES, LOGPIXELSX, LOGPIXELSY, SRCCOPY, VERTRES,
     };
-    use windows::Win32::Graphics::Printing::DOCINFOW;
+    use windows::Win32::Storage::Xps::{EndDoc, EndPage, StartDocW, StartPage, DOCINFOW};
     use windows::Win32::UI::Controls::Dialogs::{
         PrintDlgExW, PD_ALLPAGES, PD_CURRENTPAGE, PD_PAGENUMS, PD_RETURNDC,
         PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGEXW,
@@ -53,7 +52,6 @@ fn print_document_impl(req: &PrintRequest) -> Result<(), PrintError> {
         pd.nMaxPageRanges = 1;
         pd.lpPageRanges = &mut page_range;
         pd.nStartPage = 1;
-        pd.nEndPage = req.page_count.max(1) as u32;
 
         let hr = PrintDlgExW(&mut pd);
         if hr.is_err() {
@@ -75,7 +73,7 @@ fn print_document_impl(req: &PrintRequest) -> Result<(), PrintError> {
             let mut doc_info: DOCINFOW = std::mem::zeroed();
             doc_info.cbSize = size_of::<DOCINFOW>() as i32;
             doc_info.lpszDocName = PCWSTR(doc_name.as_ptr());
-            let job = StartDocW(hdc, &doc_info);
+            let job = StartDocW(hdc, &doc_info as *const _);
             if job <= 0 {
                 return Err(PrintError::DialogFailed("StartDocW failed".to_string()));
             }
