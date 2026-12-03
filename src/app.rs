@@ -1971,8 +1971,6 @@ impl eframe::App for PdfMateApp {
         self.poll_worker(&ctx);
         // Open documents queued by launch args / macOS open-documents events.
         #[cfg(target_os = "macos")]
-        crate::macos_open_docs::install_open_docs_manager_handler();
-        #[cfg(target_os = "macos")]
         for path in crate::macos_open_docs::take_pending_open_docs() {
             self.status_message = None;
             self.open_or_activate_path(path);

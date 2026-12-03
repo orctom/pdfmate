@@ -26,9 +26,25 @@ fn main() -> eframe::Result<()> {
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
-        "PdfMate",
-        options,
-        Box::new(|cc| Ok(Box::new(pdfmate::app::PdfMateApp::new(cc)))),
-    )
+    let app_creator: eframe::AppCreator<'_> =
+        Box::new(|cc| Ok(Box::new(pdfmate::app::PdfMateApp::new(cc))));
+
+    #[cfg(target_os = "macos")]
+    {
+        // Build the event loop ourselves so the app delegate's open-document
+        // handlers can be installed *before* the loop starts. A document
+        // opened at launch (Finder double-click) is delivered while AppKit is
+        // finishing launching, before the first `update` call.
+        let event_loop =
+            winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event().build()?;
+        pdfmate::macos_open_docs::install_open_document_handlers();
+        let mut app = eframe::create_native("PdfMate", options, app_creator, &event_loop);
+        event_loop.run_app(&mut app)?;
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        eframe::run_native("PdfMate", options, app_creator)
+    }
 }
