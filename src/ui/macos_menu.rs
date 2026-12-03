@@ -123,7 +123,7 @@ impl NativeMenu {
         } else {
             for path in recent_files {
                 let exists = std::path::Path::new(path).exists();
-                let display = crate::app::display_recent_path(path, 80);
+                let display = crate::app::display_recent_path(path, 110);
                 let text = if exists {
                     display
                 } else {

@@ -58,7 +58,8 @@ fn tab_path_key(path: &Path) -> String {
 
 /// Format a path for "recent files" display: show the full path when it fits
 /// within `max_chars`, otherwise elide leading directory components until it
-/// fits, prefixing with `…/`. Never returns an empty string.
+/// fits, prefixing with `…/`. The full file name is always preserved when the
+/// budget allows it.
 pub(crate) fn display_recent_path(path: &str, max_chars: usize) -> String {
     let char_count = path.chars().count();
     if char_count <= max_chars {
@@ -66,16 +67,13 @@ pub(crate) fn display_recent_path(path: &str, max_chars: usize) -> String {
     }
     let sep = std::path::MAIN_SEPARATOR;
     let parts: Vec<&str> = path.split(sep).filter(|p| !p.is_empty()).collect();
-    if parts.len() <= 2 {
-        let tail: String = path
-            .chars()
-            .rev()
-            .take(max_chars.saturating_sub(1))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        return format!("…{tail}");
+    if parts.is_empty() {
+        return path.to_string();
+    }
+    let file_name = parts.last().copied().unwrap_or(path);
+    let min_tail = format!("…{sep}{file_name}");
+    if min_tail.chars().count() > max_chars || parts.len() <= 1 {
+        return min_tail;
     }
     let mut start = 1usize;
     while start < parts.len().saturating_sub(1) {
@@ -85,21 +83,7 @@ pub(crate) fn display_recent_path(path: &str, max_chars: usize) -> String {
         }
         start += 1;
     }
-    let tail = parts[parts.len().saturating_sub(2)..].join(&sep.to_string());
-    let candidate = format!("…{sep}{tail}");
-    if candidate.chars().count() <= max_chars {
-        candidate
-    } else {
-        let t: String = candidate
-            .chars()
-            .rev()
-            .take(max_chars.saturating_sub(1))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        format!("…{t}")
-    }
+    min_tail
 }
 
 fn find_tab_by_path(tabs: &[Tab], path: &Path) -> Option<u64> {
@@ -1579,7 +1563,14 @@ mod tests {
     fn display_recent_path_keeps_at_least_tail() {
         let p = "/a/b/c/d/e/f/g/h/i/j/file.pdf";
         let out = display_recent_path(p, 16);
-        assert!(out.contains("file.pdf") || out.ends_with(".pdf") || out.chars().count() <= 16);
+        assert!(out.contains("file.pdf"));
+    }
+
+    #[test]
+    fn display_recent_path_always_preserves_filename() {
+        let p = "/very/long/path/to/important-document-name.pdf";
+        let out = display_recent_path(p, 20);
+        assert!(out.contains("important-document-name.pdf"));
     }
 
     #[test]
@@ -2161,7 +2152,7 @@ impl eframe::App for PdfMateApp {
                             } else {
                                 for path in &recent_files {
                                     let exists = std::path::Path::new(path).exists();
-                                    let display = display_recent_path(path, 72);
+                                    let display = display_recent_path(path, 96);
                                     let text = if exists {
                                         display
                                     } else {
@@ -2889,7 +2880,7 @@ impl eframe::App for PdfMateApp {
 
                             if !recent_files.is_empty() {
                                 ui.add_space(32.0);
-                                let frame_width = ui.available_width().clamp(360.0, 720.0);
+                                let frame_width = ui.available_width().clamp(480.0, 960.0);
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(frame_width, 0.0),
                                     egui::Layout::top_down(egui::Align::Min),
@@ -2910,8 +2901,8 @@ impl eframe::App for PdfMateApp {
                                                         .color(ui.visuals().weak_text_color()),
                                                 );
                                                 ui.add_space(8.0);
-                                                let max_chars = ((frame_width - 48.0) / 7.2)
-                                                    .clamp(28.0, 120.0)
+                                                let max_chars = ((frame_width - 48.0) / 7.0)
+                                                    .clamp(28.0, 180.0)
                                                     as usize;
                                                 for (i, path) in recent_files.iter().enumerate() {
                                                     let exists =
