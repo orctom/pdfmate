@@ -38,6 +38,9 @@ objc2-app-kit = { version = "0.3", features = ["NSPrintInfo", "NSPrintOperation"
 objc2-pdf-kit = { version = "0.3", features = ["PDFDocument"] }
 muda = "0.22"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+font-kit = { version = "0.14", features = ["source-fontconfig-dlopen"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.58", features = [
   "Win32_Foundation",

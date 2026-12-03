@@ -3143,6 +3143,7 @@ dependencies = [
  "egui",
  "egui_glow",
  "env_logger",
+ "font-kit",
  "log",
  "muda",
  "mupdf",
