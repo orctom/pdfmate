@@ -59,6 +59,11 @@ category = "public.app-category.productivity"
 short_description = "Cross-platform PDF reader"
 long_description = "A fast cross-platform PDF reader built with egui and MuPDF."
 
+[package.metadata.bundle.macos]
+document-types = [
+    { name = "PDF Document", role = "Viewer", utis = ["com.adobe.pdf"], extensions = ["pdf"], mime-types = ["application/pdf"] }
+]
+
 [package.metadata.deb]
 maintainer = "orctom <orctom@gmail.com>"
 section = "graphics"

@@ -58,6 +58,10 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
       <array>
         <string>pdf</string>
       </array>
+      <key>CFBundleTypeMIMETypes</key>
+      <array>
+        <string>application/pdf</string>
+      </array>
     </dict>
   </array>
   <key>LSMinimumSystemVersion</key><string>10.15</string>

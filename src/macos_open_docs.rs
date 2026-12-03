@@ -1,29 +1,29 @@
 //! Handle macOS "open document" Apple Events (`odoc`).
 //!
-//! winit does not install an Apple Event handler, so double-clicking a file
-//! in Finder (which sends an `odoc` event to the running instance) would
-//! surface a system error dialog. We register our own handler via
-//! `NSAppleEventManager` and queue the file paths for the app to open.
+//! winit installs its own `NSApplicationDelegate` that neither implements
+//! `application:openFiles:` nor any `odoc` handling, so double-clicking a
+//! file in Finder surfaces a system error dialog.
+//!
+//! Fix: wrap the app delegate in a proxy object that
+//! - implements `application:openFiles:` (queues the paths), and
+//! - forwards everything else to the original delegate
+//!   (`forwardingTargetForSelector:`).
+//!
+//! The proxy is installed over the real delegate after eframe/winit set it
+//! up; launching with launch-argument file paths is handled separately.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::AllocAnyThread as _;
-use objc2::{define_class, msg_send, sel};
-use objc2_foundation::{NSObject, NSObjectProtocol};
-
-/// Apple event class & id for the "open documents" suite (`'odoc'`).
-const AE_EVENT_CLASS_OPEN_DOCUMENTS: u32 = 0x6F64_6F63;
-/// `keyDirectObject` (`'----'`).
-const KEY_DIRECT_OBJECT: u32 = 0x2D2D_2D2D;
-/// `typeFileURL` (`'furl'`).
-const TYPE_FILE_URL: u32 = 0x6675_726C;
+use objc2::{define_class, msg_send, MainThreadOnly};
+use objc2_app_kit::NSApplication;
+use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSString};
 
 static PENDING_OPEN_DOCS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-/// Take all file paths queued by the Apple Event handler.
+/// Take all file paths queued by the open-documents handling.
 pub fn take_pending_open_docs() -> Vec<PathBuf> {
     PENDING_OPEN_DOCS
         .lock()
@@ -40,80 +40,114 @@ pub fn queue_open_doc(path: PathBuf) {
         .push(path);
 }
 
-// ---------------------------------------------------------------------------
-// ObjC handler
-// ---------------------------------------------------------------------------
+/// The original (winit) application delegate as a raw pointer, with a
+/// deliberately leaked +1 retain count keeping it alive.
+static ORIGINAL_DELEGATE: Mutex<usize> = Mutex::new(0);
+
+static PROXY_INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn original_delegate() -> *mut AnyObject {
+    let ptr = *ORIGINAL_DELEGATE.lock().unwrap_or_else(|e| e.into_inner());
+    ptr as *mut AnyObject
+}
 
 define_class!(
+    /// Proxy NSApp delegate: forwards every message to the original winit
+    /// delegate, and additionally implements `application:openFiles:` so
+    /// double-clicked documents reach the app (winit doesn't handle odoc).
     #[unsafe(super = NSObject)]
-    struct OpenDocsHandler;
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Retained<AnyObject>]
+    struct AppDelegateProxy;
 
-    unsafe impl NSObjectProtocol for OpenDocsHandler {}
+    unsafe impl NSObjectProtocol for AppDelegateProxy {}
 
-    impl OpenDocsHandler {
-        // The Apple Event handler selector registered below.
-        #[unsafe(method(handleOpenEvent:withReplyEvent:))]
-        unsafe fn handle_open_event_with_reply_event(
+    impl AppDelegateProxy {
+        #[unsafe(method(forwardingTargetForSelector:))]
+        unsafe fn forwarding_target_for_selector(
             &self,
-            event: &objc2_foundation::NSAppleEventDescriptor,
-            _reply: &objc2_foundation::NSAppleEventDescriptor,
+            selector: objc2::runtime::Sel,
+        ) -> *mut AnyObject {
+            let original = original_delegate();
+            if original.is_null() {
+                return std::ptr::null_mut();
+            }
+            unsafe {
+                let responds: bool =
+                    msg_send![original, respondsToSelector: selector];
+                if responds {
+                    original
+                } else {
+                    std::ptr::null_mut()
+                }
+            }
+        }
+
+        #[unsafe(method(application:openFiles:))]
+        unsafe fn application_open_files(
+            &self,
+            _app: *mut NSApplication,
+            paths: *mut NSArray<NSString>,
         ) {
-            let Some(list) = event.paramDescriptorForKeyword(KEY_DIRECT_OBJECT) else {
-                log::warn!("odoc event without direct object");
+            let Some(paths) = (unsafe { Retained::retain(paths.cast::<NSArray<NSString>>() ) })
+            else {
                 return;
             };
-            let count = list.numberOfItems();
-            for index in 1..=count {
-                let Some(item) = list.descriptorAtIndex(index) else {
-                    continue;
-                };
-                // Items are file URL / file system reference descriptors.
-                if let Some(url) = item.fileURLValue() {
-                    if let Some(path) = url.path() {
-                        let path = PathBuf::from(path.to_string());
-                        log::debug!("odoc: queued {path:?}");
-                        queue_open_doc(path);
-                        continue;
-                    }
-                }
-                // Fall back to coercing the descriptor to a file URL.
-                if let Some(coerced) = item.coerceToDescriptorType(TYPE_FILE_URL) {
-                    if let Some(url) = coerced.fileURLValue() {
-                        if let Some(path) = url.path() {
-                            let path = PathBuf::from(path.to_string());
-                            log::debug!("odoc (coerced): queued {path:?}");
-                            queue_open_doc(path);
-                        }
-                    }
-                }
+            for index in 0..paths.count() {
+                let path = paths.objectAtIndex(index);
+                log::debug!("odoc (delegate): queued {:?}", path.to_string());
+                queue_open_doc(PathBuf::from(path.to_string()));
             }
         }
     }
 );
 
-impl OpenDocsHandler {
-    fn new() -> Retained<Self> {
-        unsafe { msg_send![Self::alloc(), init] }
+impl AppDelegateProxy {
+    /// Construct the proxy holding the original delegate as ivars.
+    fn new(
+        mtm: objc2_foundation::MainThreadMarker,
+        original: Retained<AnyObject>,
+    ) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(original);
+        unsafe { msg_send![super(this), init] }
     }
 }
 
-/// Register the `odoc` Apple Event handler on the shared application.
-/// Must be called on the main thread before any documents are opened.
-pub fn install_open_docs_handler() {
-    let manager = objc2_foundation::NSAppleEventManager::sharedAppleEventManager();
-    let handler = OpenDocsHandler::new();
-    // The handler object must stay alive for the lifetime of the app.
-    let handler_any: Retained<AnyObject> = unsafe { Retained::cast_unchecked(handler) };
-
+/// Wrap the current NSApp delegate in the open-files proxy.
+/// Safe to call every frame: does nothing once installed (or if NSApp
+/// isn't up yet).
+pub fn install_delegate_proxy() {
     unsafe {
-        manager.setEventHandler_andSelector_forEventClass_andEventID(
-            &handler_any,
-            sel!(handleOpenEvent:withReplyEvent:),
-            AE_EVENT_CLASS_OPEN_DOCUMENTS,
-            AE_EVENT_CLASS_OPEN_DOCUMENTS,
-        );
+        let Some(mtm) = objc2_foundation::MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        // Only install once.
+        if PROXY_INSTALLED.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let Some(original) = app.delegate() else {
+            return;
+        };
+        let original_any: Retained<AnyObject> = Retained::cast_unchecked(original);
+        {
+            let mut guard = ORIGINAL_DELEGATE.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = Retained::as_ptr(&original_any) as usize;
+        }
+        let proxy = AppDelegateProxy::new(mtm, original_any);
+        let _: Retained<AnyObject> = msg_send![&app, setDelegate: &*proxy];
+        PROXY_INSTALLED.store(true, std::sync::atomic::Ordering::SeqCst);
+        // NSApp retains the proxy; keep our +1 alive so it can never drop.
+        std::mem::forget(proxy);
     }
-    // The Apple Event manager keeps only a raw pointer to the handler, so
-    // intentionally leak the retained object for the lifetime of the app.
-    std::mem::forget(handler_any);
+}
+
+/// Queue file paths passed as launch arguments (cold start).
+pub fn queue_launch_argument_paths() {
+    for arg in std::env::args().skip(1) {
+        let path = PathBuf::from(arg);
+        if path.is_file() {
+            queue_open_doc(path);
+        }
+    }
 }
