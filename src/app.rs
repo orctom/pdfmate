@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{
-    self, Color32, ColorImage, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2,
+    self, Color32, ColorImage, IdSalt, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions,
+    Vec2,
 };
 
 use crate::cache::bitmap_lru::BitmapLruCache;
@@ -60,6 +61,19 @@ fn tab_path_key(path: &Path) -> String {
 /// within `max_chars`, otherwise elide leading directory components until it
 /// fits, prefixing with `…/`. The full file name is always preserved when the
 /// budget allows it.
+/// The Id under which `ScrollArea::id_salt(salt)` persists its `State` in egui 0.38.
+///
+/// `ScrollArea::begin` calls `ui.make_persistent_id(id_salt)` where `id_salt: IdSalt`
+/// is already hashed once, so `make_persistent_id` hashes it a second time. Reading
+/// the state from outside must double-hash the salt the same way, otherwise we would
+/// address a foreign id and observe offset 0.
+fn scroll_area_state_id<T>(ui: &egui::Ui, salt: T) -> egui::Id
+where
+    T: core::hash::Hash + core::fmt::Debug + Copy,
+{
+    ui.scope_id().with_salt(IdSalt::new(IdSalt::new(salt)))
+}
+
 pub(crate) fn display_recent_path(path: &str, max_chars: usize) -> String {
     let char_count = path.chars().count();
     if char_count <= max_chars {
@@ -3872,7 +3886,7 @@ fn render_doc(
     tab_id: u64,
 ) -> Option<String> {
     let anchor = view.zoom_anchor.take();
-    let h_id = ui.make_persistent_id(("doc_scroll_h", tab_id));
+    let h_id = scroll_area_state_id(ui, ("doc_scroll_h", tab_id));
     let h_offset_before = egui::scroll_area::State::load(ui.ctx(), h_id)
         .map(|state| state.unclamped_offset().x)
         .unwrap_or(0.0);
@@ -3933,7 +3947,7 @@ fn render_doc(
             if let Some(anchor) = anchor {
                 let viewport = ui.clip_rect();
                 let ratio = view.zoom / anchor.old_zoom;
-                let v_id = ui.make_persistent_id(("doc_scroll_v", tab_id));
+                let v_id = scroll_area_state_id(ui, ("doc_scroll_v", tab_id));
                 let v_state = egui::scroll_area::State::load(ui.ctx(), v_id).unwrap_or_default();
                 let current_y = v_state.unclamped_offset().y;
                 let new_y = if anchor.anchor == ZoomAnchorMode::Pointer {
@@ -3957,10 +3971,6 @@ fn render_doc(
                     new_y,
                     viewport.height()
                 );
-                // egui 0.38 applies offset_target animation after the explicit
-                // offset, so a stale scroll-to target (e.g. from TOC/search
-                // jump) would override our anchor and snap to page 1. Clear it.
-                egui::scroll_area::State::default().store(ui.ctx(), v_id);
                 v_offset = Some(new_y);
             }
             let mut v_scroll = egui::ScrollArea::vertical()
