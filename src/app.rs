@@ -3957,6 +3957,10 @@ fn render_doc(
                     new_y,
                     viewport.height()
                 );
+                // egui 0.38 applies offset_target animation after the explicit
+                // offset, so a stale scroll-to target (e.g. from TOC/search
+                // jump) would override our anchor and snap to page 1. Clear it.
+                egui::scroll_area::State::default().store(ui.ctx(), v_id);
                 v_offset = Some(new_y);
             }
             let mut v_scroll = egui::ScrollArea::vertical()
